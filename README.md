@@ -72,6 +72,12 @@ Currently, my homelab consists of 2 nodes with the following specifications:
 | Control Plane | `pssst; see .env` | `hl-controlplane` | Dell OptiPlex 3050         | Intel Core i3-7100T (2 cores / 4 threads) at 3.4 GHz  | 4 GiB (1 x 4 GiB DIMM)   | `sda` SATA 128 GB (SK hynix SC311)  |
 | Worker        | `pssst; see .env` | `hl-worker-01`    | HP EliteDesk 800 G2 DM 35W | Intel Core i7-6700T (4 cores / 8 threads) at 2.80 GHz | 16 GiB (2 x 8 GiB DIMMs) | `nvme0n1` NVMe 512 GB (NX-512 2280) |
 
+Peripherals attached to `hl-worker-01`:
+
+| Device                                                                    | Purpose                                                  | Status                                              |
+| ------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------- |
+| [ConBee II](https://www.amazon.de/-/en/dp/B07PZ7ZHG5) Zigbee USB gateway  | Zigbee coordinator (e.g. IKEA lamps), USB, via [Zigbee2MQTT](https://www.zigbee2mqtt.io/guide/getting-started/) | Planned; currently plugged into laptop for testing |
+
 > [!NOTE]
 > **When trying to get overview again:** Use the [get_node_information.sh](./scripts/get_node_information.sh) script to get an instant overview of the hardware information of the nodes which ip-addresses can be specified in the [.env](./.env) file. If you want to run commands manually, also take a look at the [Working with talosctl](#working-with-talosctl) section.
 
