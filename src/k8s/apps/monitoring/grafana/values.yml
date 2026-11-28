@@ -15,6 +15,16 @@ service:
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
+# keep users, preferences and other UI state across pod recreation
+persistence:
+  enabled: true
+  storageClassName: local-path
+  size: 2Gi
+
+# avoid two pods using the same volume and SQLite database during a rollout
+deploymentStrategy:
+  type: Recreate
+
 # Configure Prometheus and OpenTelemetry Collector as data sources
 datasources:
   datasources.yaml:

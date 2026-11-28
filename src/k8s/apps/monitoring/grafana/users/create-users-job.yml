@@ -1,0 +1,67 @@
+---
+# Creates local Grafana users after each ArgoCD sync. Existing users are left untouched.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grafana-create-users
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: create-users
+          image: curlimages/curl:8.11.1
+          env:
+            - name: ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: admin-user
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: admin-password
+            - name: PASSWORD_lucas
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-users
+                  key: lucas
+            - name: PASSWORD_minnie
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-users
+                  key: minnie
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              url=http://grafana.monitoring.svc.cluster.local:3000
+              auth="$ADMIN_USER:$ADMIN_PASSWORD"
+
+              for user in lucas minnie; do
+                status=$(curl -s -o /dev/null -w '%{http_code}' -u "$auth" \
+                  "$url/api/users/lookup?loginOrEmail=$user")
+
+                case "$status" in
+                  200)
+                    echo "$user already exists"
+                    ;;
+                  404)
+                    eval "password=\$PASSWORD_$user"
+                    curl --fail-with-body -sS -u "$auth" -H 'Content-Type: application/json' \
+                      -d "{\"login\":\"$user\",\"name\":\"$user\",\"password\":\"$password\"}" \
+                      "$url/api/admin/users"
+                    echo
+                    ;;
+                  *)
+                    echo "lookup of $user failed: HTTP $status"
+                    exit 1
+                    ;;
+                esac
+              done
