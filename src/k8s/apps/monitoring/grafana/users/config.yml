@@ -1,0 +1,79 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-users-config
+  namespace: monitoring
+data:
+  # One user per line: <login> <org role>. Role is Viewer, Editor or Admin.
+  # Each login needs a key of the same name in the grafana-users secret.
+  users.conf: |
+    lucas   Admin
+    minnie  Admin
+
+  create-users.sh: |
+    #!/bin/sh
+    # Makes sure every user in users.conf exists in Grafana with the listed org role.
+    # Safe to rerun: existing users keep their password, roles are reapplied.
+    set -eu
+
+    GRAFANA_URL="http://grafana.monitoring.svc.cluster.local:3000"
+    ORG_ID=1
+    USERS_FILE=/config/users.conf
+    PASSWORDS_DIR=/secrets/users
+
+    log() { echo "[create-users] $*"; }
+    die() { log "ERROR: $*"; exit 1; }
+
+    # grafana <method> <path> <json-body>: authenticated write call, fails on non-2xx
+    grafana() {
+      curl --fail-with-body --silent --show-error \
+        --user "$ADMIN_USER:$ADMIN_PASSWORD" \
+        --request "$1" --header 'Content-Type: application/json' \
+        --data "$3" "$GRAFANA_URL$2"
+      echo
+    }
+
+    # lookup <login> [curl options]: authenticated user lookup
+    lookup() {
+      login=$1
+      shift
+      curl --silent --user "$ADMIN_USER:$ADMIN_PASSWORD" "$@" \
+        "$GRAFANA_URL/api/users/lookup?loginOrEmail=$login"
+    }
+
+    json_escape() { printf %s "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+    create_user() {
+      login=$1
+      password=$(json_escape "$(cat "$PASSWORDS_DIR/$login")")
+      grafana POST /api/admin/users \
+        "{\"login\":\"$login\",\"name\":\"$login\",\"password\":\"$password\"}"
+    }
+
+    set_org_role() {
+      login=$1
+      role=$2
+      id=$(lookup "$login" --fail | sed -n 's/.*"id": *\([0-9][0-9]*\).*/\1/p')
+      [ -n "$id" ] || die "could not read id of $login"
+      grafana PATCH "/api/orgs/$ORG_ID/users/$id" "{\"role\":\"$role\"}"
+    }
+
+    while read -r login role; do
+      case "$login" in '' | '#'*) continue ;; esac
+
+      case "$role" in
+        Viewer | Editor | Admin) ;;
+        *) die "$login: invalid role '$role'" ;;
+      esac
+
+      status=$(lookup "$login" --output /dev/null --write-out '%{http_code}')
+      case "$status" in
+        200) log "$login exists" ;;
+        404) log "creating $login"; create_user "$login" ;;
+        *) die "looking up $login failed with HTTP $status" ;;
+      esac
+
+      log "setting $login to $role"
+      set_org_role "$login" "$role"
+    done < "$USERS_FILE"

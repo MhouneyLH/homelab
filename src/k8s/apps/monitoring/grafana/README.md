@@ -34,18 +34,28 @@ and the database differ and the user creation Job below fails to authenticate.
 
 ## Users
 
-[`users/create-users-job.yml`](./users/create-users-job.yml) runs after each ArgoCD sync and
-creates the users `lucas` and `minnie`. It only creates missing users: changing a password or
-removing a user in Git has no effect on an existing one.
+Local users are managed as code in [`users/`](./users):
 
-Roles are set in the `for entry in ...` line of the Job as `<user>:<org role>` (`Viewer`, `Editor`
-or `Admin`) and reapplied on every run, so a role changed in the UI is reverted at the next run.
-An empty role (`lucas:`) leaves the role unmanaged. Currently: `minnie` is `Editor`, `lucas` is
-unmanaged. To add a user, also add a key to the `grafana-users` secret and an `env` entry in the
-Job. Editing only the Job does not trigger an ArgoCD sync, so sync the `grafana` app manually.
+- [`config.yml`](./users/config.yml): ConfigMap with the user list (`users.conf`, one
+  `<login> <org role>` per line, role is `Viewer`, `Editor` or `Admin`) and the script that applies it.
+- [`create-users-job.yml`](./users/create-users-job.yml): ArgoCD `PostSync` Job that runs the script
+  after every sync of the `grafana` app.
 
-Their initial passwords come from the `grafana-users` Sealed Secret, one key per username.
-Passwords must not contain `"` or `\`. To create it (zsh):
+The script creates missing users and reapplies every listed role, so the list is the source of truth:
+a role changed in the UI is reverted on the next sync. It never changes the password of an existing
+user, and removing a line does not delete the user.
+
+Editing `users.conf` changes a regular resource, so ArgoCD syncs and reruns the Job on its own.
+
+### Add a user
+
+1. Add a line to `users.conf`.
+2. Add a key named after the login to the `grafana-users` secret (below) and commit the sealed result.
+
+### Passwords
+
+Initial passwords come from the `grafana-users` Sealed Secret, one key per login, mounted into the
+Job as files. To (re)create it, include every user (zsh):
 
 ```zsh
 read -rs "LUCAS_PW?Password for lucas: "; echo
