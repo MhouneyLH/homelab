@@ -44,7 +44,12 @@ spec:
               url=http://grafana.monitoring.svc.cluster.local:3000
               auth="$ADMIN_USER:$ADMIN_PASSWORD"
 
-              for user in lucas minnie; do
+              # entries are <user>:<org role>. Role is reapplied on every run;
+              # leave it empty to not manage the role (Viewer by default).
+              for entry in lucas: minnie:Editor; do
+                user=${entry%%:*}
+                role=${entry#*:}
+
                 status=$(curl -s -o /dev/null -w '%{http_code}' -u "$auth" \
                   "$url/api/users/lookup?loginOrEmail=$user")
 
@@ -64,4 +69,12 @@ spec:
                     exit 1
                     ;;
                 esac
+
+                if [ -n "$role" ]; then
+                  id=$(curl -fsS -u "$auth" "$url/api/users/lookup?loginOrEmail=$user" \
+                    | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                  curl --fail-with-body -sS -X PATCH -u "$auth" -H 'Content-Type: application/json' \
+                    -d "{\"role\":\"$role\"}" "$url/api/orgs/1/users/$id"
+                  echo
+                fi
               done

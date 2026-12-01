@@ -35,8 +35,14 @@ and the database differ and the user creation Job below fails to authenticate.
 ## Users
 
 [`users/create-users-job.yml`](./users/create-users-job.yml) runs after each ArgoCD sync and
-creates the users `lucas` and `minnie` with the default org role. It only creates missing users:
-changing a password or removing a user in Git has no effect on an existing one.
+creates the users `lucas` and `minnie`. It only creates missing users: changing a password or
+removing a user in Git has no effect on an existing one.
+
+Roles are set in the `for entry in ...` line of the Job as `<user>:<org role>` (`Viewer`, `Editor`
+or `Admin`) and reapplied on every run, so a role changed in the UI is reverted at the next run.
+An empty role (`lucas:`) leaves the role unmanaged. Currently: `minnie` is `Editor`, `lucas` is
+unmanaged. To add a user, also add a key to the `grafana-users` secret and an `env` entry in the
+Job. Editing only the Job does not trigger an ArgoCD sync, so sync the `grafana` app manually.
 
 Their initial passwords come from the `grafana-users` Sealed Secret, one key per username.
 Passwords must not contain `"` or `\`. To create it (zsh):
