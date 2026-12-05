@@ -45,6 +45,11 @@ Examples are:
 - chatting via telegram with my homelab to gettig stuff fixed
 - daily improvements for telemetry of the homelab itself and its applications that are running in it
 
+n8n is also reachable from the outside world at <https://n8n.lucas-festung.dynv6.net> (Traefik ingress with a Let's Encrypt certificate, see [values](./src/k8s/apps/automation/n8n/values.yml), same pattern as [Gramps](#gramps)). The NodePort (30712, see [Managing internal communication](#managing-internal-communication)) stays available on the LAN.
+
+> [!WARNING]
+> There is no extra protection yet besides n8n's own login, to be secured later. Webhooks under `/webhook` are public by design.
+
 ### Gramps
 
 As I am interested in the history of my family, I started collecting information about my ancestors and relatives. After some time it was hard to keep up which is why I searched for already existing software to manage this information. Next to paid tools like [Ancestry](https://www.ancestry.de/), I found the free and open source tool [Gramps Web](https://www.grampsweb.org/). Especially when having to goal to let this grow more and more it totally makes sense to host this on my own infrastructure without any limitations in terms of number of people or amount of data.
@@ -193,7 +198,7 @@ substitute your own from `.env` / `get_node_information.sh`.
 | Application | Namespace    | Node Port(s)  | Notes                                                                   |
 | ----------- | ------------ | ------------- | ------------------------------------------------------------------------ |
 | ArgoCD      | `argocd`     | 30080 / 30443 | GitOps UI                                                                |
-| n8n         | `automation` | 30712         | Automation tool ([more](#n8n))                                          |
+| n8n         | `automation` | 30712         | Automation tool, also public at `n8n.lucas-festung.dynv6.net` ([more](#n8n)) |
 | Prometheus  | `monitoring` | 30090         | Metrics                                                                  |
 | Grafana     | `monitoring` | 30070         | Dashboards ([more](#grafana))                                           |
 | Mosquitto   | `services`   | 30001 / 30782 | MQTT broker + websocket, for LAN devices (e.g. the gardening firmware)  |

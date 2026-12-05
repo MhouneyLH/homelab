@@ -3,11 +3,32 @@ service:
   type: NodePort
   port: 5678
 
+# external access via traefik ingress (same pattern as gramps); the NodePort above stays reachable on the LAN
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod-issuer
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - host: n8n.lucas-festung.dynv6.net
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: n8n-tls
+      hosts:
+        - n8n.lucas-festung.dynv6.net
+
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
-# Secret env vars injected from n8n-owner secret (apply secret.yml first)
-extraEnvVarsSecret: n8n-owner
+# Secret env vars injected from the n8n-owner secret (apply it first with scripts/apply-n8n-secrets.sh).
+# Chart 1.16.x has no `extraEnvVarsSecret` key (its schema rejects it); secrets go in via main.extraSecretNamesForEnvFrom.
+main:
+  extraSecretNamesForEnvFrom:
+    - n8n-owner
 
 extraEnvVars:
   N8N_SECURE_COOKIE: "false"
@@ -15,8 +36,14 @@ extraEnvVars:
   # Expose the REST API so workflows can be imported via curl/CI
   N8N_PUBLIC_API_DISABLED: "false"
 
-  # Set this to however n8n is reachable externally (Traefik hostname or NodePort URL)
-  # WEBHOOK_URL: "https://n8n.your-domain.com/"
+  # Behind the Traefik HTTPS ingress: public host, protocol and URLs for links, OAuth redirects and webhooks
+  N8N_HOST: "n8n.lucas-festung.dynv6.net"
+  N8N_PROTOCOL: "https"
+  # N8N_EDITOR_BASE_URL is set by the chart itself from the ingress host (https because TLS is on)
+  # WEBHOOK_URL is correct for the chart's n8n 2.11.x; from n8n 2.30.0 on it is called N8N_WEBHOOK_URL (WEBHOOK_URL deprecated in 2.35.0)
+  WEBHOOK_URL: "https://n8n.lucas-festung.dynv6.net/"
+  # one reverse proxy (Traefik) in front: trust its X-Forwarded-* headers
+  N8N_PROXY_HOPS: "1"
 
   N8N_SOURCE_CONTROL_DEFAULT_CONNECTED_REPOSITORY: "git@github.com:MhouneyLH/homelab.git"
 
