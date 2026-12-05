@@ -24,8 +24,11 @@ ingress:
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
-# Secret env vars injected from n8n-owner secret (apply secret.yml first)
-extraEnvVarsSecret: n8n-owner
+# Secret env vars injected from the n8n-owner secret (apply it first with scripts/apply-n8n-secrets.sh).
+# Chart 1.16.x has no `extraEnvVarsSecret` key (its schema rejects it); secrets go in via main.extraSecretNamesForEnvFrom.
+main:
+  extraSecretNamesForEnvFrom:
+    - n8n-owner
 
 extraEnvVars:
   N8N_SECURE_COOKIE: "false"
