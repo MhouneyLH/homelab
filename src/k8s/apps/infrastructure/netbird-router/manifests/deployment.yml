@@ -1,0 +1,90 @@
+---
+# NetBird routing peer "homelab-lucas" of the company EduSim (platform-ops, infra/netbird): forwards
+# company traffic, TCP 443 only, to edusim-gateway's ClusterIP 10.96.0.100. Runs in the cluster
+# because a ClusterIP is only reachable from pods and nodes (Talos has no NetBird on the host).
+# See README.md next to this directory.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netbird-router
+  namespace: netbird
+  labels:
+    app: netbird-router
+spec:
+  # 0 until the sealed setup key exists (README.md, "Enrolment"); set to 1 in the same commit
+  # that adds manifests/netbird-setup-key-sealed.yml. One replica only: a single NetBird peer
+  # with persistent state (more replicas would need one peer and key each).
+  replicas: 0
+  strategy:
+    type: Recreate # the state volume is ReadWriteOnce
+  selector:
+    matchLabels:
+      app: netbird-router
+  template:
+    metadata:
+      labels:
+        app: netbird-router
+    spec:
+      containers:
+        - name: netbird
+          image: netbirdio/netbird:0.85.0
+          env:
+            # used only for the first registration; afterwards the state volume holds the peer
+            - name: NB_SETUP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: netbird-setup-key
+                  key: NB_SETUP_KEY
+            - name: NB_HOSTNAME
+              value: homelab-lucas
+            - name: NB_MANAGEMENT_URL
+              value: https://api.netbird.io:443
+            - name: NB_LOG_LEVEL
+              value: info
+            # a router only: do not rewrite the pod's resolv.conf (CoreDNS) and do not install
+            # routes to other company networks into the pod
+            - name: NB_DISABLE_DNS
+              value: "true"
+            - name: NB_DISABLE_CLIENT_ROUTES
+              value: "true"
+          securityContext:
+            # privileged: the client enables IP forwarding in the pod's network namespace
+            # (/proc/sys is read-only otherwise), manages iptables/nftables for masquerading and
+            # the route ACLs, and needs /dev/net/tun when the kernel WireGuard is not usable.
+            # NetBird's own manifest adds only NET_ADMIN, SYS_ADMIN and SYS_RESOURCE; that would
+            # need net.ipv4.ip_forward as an allowed unsafe sysctl in the Talos kubelet config.
+            privileged: true
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/netbird
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          # probes from NetBird's Kubernetes guide (netbird status --check)
+          startupProbe:
+            exec:
+              command: ["netbird", "status", "--check", "startup"]
+            periodSeconds: 2
+            timeoutSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["netbird", "status", "--check", "live"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["netbird", "status", "--check", "ready"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: netbird-state
