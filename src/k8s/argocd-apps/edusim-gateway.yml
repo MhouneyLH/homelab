@@ -1,0 +1,42 @@
+---
+# Company gateway: second Traefik instance that serves ONLY the EduSim hosts (Harbor, n8n) on its
+# own fixed ClusterIP. See src/k8s/apps/infrastructure/edusim-gateway/README.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: edusim-gateway
+  namespace: argocd
+spec:
+  project: default
+
+  sources:
+    - repoURL: https://traefik.github.io/charts
+      chart: traefik
+      targetRevision: "39.0.7" # keep in step with traefik.yml (same CRDs)
+      helm:
+        releaseName: edusim-gateway
+        # the Traefik CRDs are owned by the main traefik Application; installing them twice
+        # would make two Applications fight over the same cluster-scoped objects
+        skipCrds: true
+        valueFiles:
+          - $values/src/k8s/apps/infrastructure/edusim-gateway/values.yml
+
+    - repoURL: https://github.com/MhouneyLH/homelab.git
+      targetRevision: master
+      ref: values
+
+    # the two company routes (Ingresses live next to their backends in platform/automation)
+    - repoURL: https://github.com/MhouneyLH/homelab.git
+      targetRevision: master
+      path: src/k8s/apps/infrastructure/edusim-gateway/routes
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: edusim-gateway
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

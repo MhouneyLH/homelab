@@ -8,8 +8,10 @@ chart values from this directory's [`values.yml`](./values.yml)).
 ## Access
 
 Internal-only for now (see main [README](../../../../../README.md)'s "Managing internal
-communication" NodePort table) - no ingress, no TLS, no public DNS. Reachable from any device on
-the LAN:
+communication" NodePort table) - no ingress, no TLS, no public DNS. The company EduSim reaches it
+only through [edusim-gateway](../../infrastructure/edusim-gateway/README.md)
+(`harbor.edusim.lucas-festung.dynv6.net`, NetBird only; `docker login` there needs the
+`externalURL` follow-up described in that README). Reachable from any device on the LAN:
 
 - UI/registry: `http://<worker-node-ip>:30002`
 - Admin login (`admin`, password: see `harbor-admin-password` Secret below - **not** the chart's

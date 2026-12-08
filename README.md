@@ -20,6 +20,7 @@ This project helps me to continuously learn k8s and related technologies, and to
    - [Bootstrapping](#bootstrapping)
    - [Accessing the cluster](#accessing-the-cluster)
    - [Being accessible from the outside world](#being-accessible-from-the-outside-world)
+   - [Company gateway (edusim-gateway)](#company-gateway-edusim-gateway)
    - [Managing internal communication](#managing-internal-communication)
    - [Managing Persistent Storage](#managing-persistent-storage)
    - [Gramps Backup and Restore](#gramps-backup-and-restore)
@@ -182,6 +183,16 @@ dig +short gramps.lucas-festung.dynv6.net A
 > [!NOTE]
 > In the past we realized some problems that the dyndns actually updates the IP address correctly. This is why I often checked if the public ip address is actually the same as the one in the DNS record.
 
+### Company gateway (edusim-gateway)
+
+Harbor and n8n are also used by the company EduSim, which reaches this homelab only through its
+NetBird mesh (managed in EduSim's platform-ops repository). That traffic goes to a dedicated
+gateway, a second Traefik with its own IP (`10.96.0.100`, a fixed ClusterIP, port 443 only) that
+serves **only** `harbor.edusim.lucas-festung.dynv6.net` and `n8n.edusim.lucas-festung.dynv6.net`,
+so the company cannot reach any other app via another `Host`. The NetBird routing peer
+`homelab-lucas` has to run as a pod in the cluster. Details, DNS and verification:
+[edusim-gateway README](./src/k8s/apps/infrastructure/edusim-gateway/README.md).
+
 ### Managing internal communication
 
 Some applications aren't meant to be reachable from the outside world (yet, or ever) - those get
@@ -193,12 +204,12 @@ substitute your own from `.env` / `get_node_information.sh`.
 | Application | Namespace    | Node Port(s)  | Notes                                                                   |
 | ----------- | ------------ | ------------- | ------------------------------------------------------------------------ |
 | ArgoCD      | `argocd`     | 30080 / 30443 | GitOps UI                                                                |
-| n8n         | `automation` | 30712         | Automation tool ([more](#n8n))                                          |
+| n8n         | `automation` | 30712         | Automation tool ([more](#n8n)); company access via [edusim-gateway](#company-gateway-edusim-gateway) |
 | Prometheus  | `monitoring` | 30090         | Metrics                                                                  |
 | Grafana     | `monitoring` | 30070         | Dashboards ([more](#grafana))                                           |
 | Mosquitto   | `services`   | 30001 / 30782 | MQTT broker + websocket, for LAN devices (e.g. the gardening firmware)  |
 | Traefik     | `traefik`    | 30081 / 30444 | Ingress controller's own HTTP/HTTPS entrypoints, plus 31883 for MQTT    |
-| Harbor      | `platform`   | 30002         | Container registry - internal-only for now, no ingress/TLS/public DNS  |
+| Harbor      | `platform`   | 30002         | Container registry - LAN only here; company access via [edusim-gateway](#company-gateway-edusim-gateway) |
 | HomelabBrain| `services`   | 30003         | REST API ([more](./src/k8s/apps/services/homelab-brain))               |
 
 Check current state any time: `kubectl get svc -A --field-selector spec.type=NodePort` (see
