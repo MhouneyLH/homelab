@@ -27,3 +27,13 @@ See [`src/k8s/apps/infrastructure/edusim-gateway/README.md`](./src/k8s/apps/infr
 - Harbor `externalURL` -> `https://harbor.edusim.lucas-festung.dynv6.net`, so `docker login` works
   through the gateway. Needs the LAN pushes and the kubelet pulls (homelab-brain, Talos registry
   config) moved to that hostname first.
+
+## n8n follow-ups
+
+See [`src/k8s/apps/automation/n8n/README.md`](./src/k8s/apps/automation/n8n/README.md).
+
+- Back up `N8N_ENCRYPTION_KEY` into Bitwarden (command in the n8n README). Without it, credentials in
+  backups cannot be decrypted if the sealed-secrets controller key is lost.
+- n8n backups stay on `hl-worker-01` (same disk as n8n). Copy them off the node (NAS, S3) to survive a
+  node or disk loss.
+- Consider Postgres instead of SQLite if n8n gets more load (queue mode, several workers).

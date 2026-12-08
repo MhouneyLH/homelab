@@ -1,0 +1,36 @@
+---
+# Not synced by ArgoCD (the n8n-backup Application does not recurse into manual/).
+# Mounts the backup PVC at /backup and the n8n PVC at /source, for listing, copying and restoring archives.
+# Usage and restore steps: ../../n8n/README.md
+#   kubectl apply -f src/k8s/apps/automation/n8n-backup/manual/backup-helper.yml
+#   kubectl -n automation exec n8n-backup-helper -- ls -lh /backup/archives
+#   kubectl -n automation delete pod n8n-backup-helper
+apiVersion: v1
+kind: Pod
+metadata:
+  name: n8n-backup-helper
+  namespace: automation
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: hl-worker-01
+  containers:
+    - name: helper
+      image: alpine:3.22.4
+      command: ["/bin/sh", "-c", "apk add --no-cache sqlite tar && touch /tmp/ready && sleep infinity"]
+      # Ready once sqlite3 and tar are installed
+      readinessProbe:
+        exec:
+          command: ["test", "-f", "/tmp/ready"]
+        periodSeconds: 2
+      volumeMounts:
+        - name: backup
+          mountPath: /backup
+        - name: source
+          mountPath: /source
+  volumes:
+    - name: backup
+      persistentVolumeClaim:
+        claimName: n8n-backup
+    - name: source
+      persistentVolumeClaim:
+        claimName: n8n-main-persistence

@@ -24,6 +24,7 @@ This project helps me to continuously learn k8s and related technologies, and to
    - [Managing internal communication](#managing-internal-communication)
    - [Managing Persistent Storage](#managing-persistent-storage)
    - [Gramps Backup and Restore](#gramps-backup-and-restore)
+   - [n8n Data, Backup and Restore](#n8n-data-backup-and-restore)
    - [RBAC and access management](#rbac-and-access-management)
    - [Secrets Management](#secrets-management)
 5. [Helpful Commands](#helpful-commands)
@@ -45,6 +46,8 @@ Examples are:
 - notifaction alerts when something goes wrong in the homelab or on other infrastructure
 - chatting via telegram with my homelab to gettig stuff fixed
 - daily improvements for telemetry of the homelab itself and its applications that are running in it
+
+Data, encryption key, backup and restore: [n8n README](./src/k8s/apps/automation/n8n/README.md).
 
 ### Gramps
 
@@ -218,6 +221,12 @@ Check current state any time: `kubectl get svc -A --field-selector spec.type=Nod
 ### Managing Persistent Storage
 
 Currently some Helm Charts like e.g. the GrampsWeb Chart are using the [local-path-provisioner](./src/k8s/argocd-apps/local-path-provisioner.yml) for provisioning Persistent Volumes. This is a great solution for testing and learning purposes, but in the future I want to have a more robust solution for this.
+
+### n8n Data, Backup and Restore
+
+n8n keeps its SQLite database on the PVC `n8n-main-persistence`, uses a fixed encryption key from a
+SealedSecret, and is backed up every night by the CronJob `n8n-backup` (30 days on the PVC `n8n-backup`).
+Details and the restore steps: [n8n README](./src/k8s/apps/automation/n8n/README.md).
 
 ### Gramps Backup and Restore
 
