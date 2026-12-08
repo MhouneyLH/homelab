@@ -6,8 +6,13 @@ service:
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
-# Secret env vars injected from n8n-owner secret (apply secret.yml first)
-extraEnvVarsSecret: n8n-owner
+main:
+  # Secrets injected as env vars (envFrom). The chart has no extraEnvVarsSecret key, so that never worked.
+  # n8n-owner: applied by hand with scripts/apply-n8n-secrets.sh (must exist, or the pod will not start)
+  # n8n-hetzner-alert: SealedSecret in sealed-secrets/, synced by ArgoCD
+  extraSecretNamesForEnvFrom:
+    - n8n-owner
+    - n8n-hetzner-alert
 
 extraEnvVars:
   N8N_SECURE_COOKIE: "false"
@@ -18,9 +23,13 @@ extraEnvVars:
   # Set this to however n8n is reachable externally (Traefik hostname or NodePort URL)
   # WEBHOOK_URL: "https://n8n.your-domain.com/"
 
+  # n8n 2.x blocks $env in expressions and Code nodes by default; the workflows read their config from $env.
+  # Note: every n8n user (including Members) can then read all env vars of the pod.
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+
   N8N_SOURCE_CONTROL_DEFAULT_CONNECTED_REPOSITORY: "git@github.com:MhouneyLH/homelab.git"
 
-  # Non-sensitive workflow defaults (secrets come from extraEnvVarsSecret above)
+  # Non-sensitive workflow defaults (secrets come from main.extraSecretNamesForEnvFrom above)
   ELEVENLABS_VOICE_ID: "pNInz6obpgDQGcFmaJgB"
   HEYGEN_AVATAR_ID: "josh_lite3_20230714"
   # Override to inject a specific match name into today's reel hook; leave blank for default
