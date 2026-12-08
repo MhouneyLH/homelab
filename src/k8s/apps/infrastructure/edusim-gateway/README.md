@@ -79,10 +79,12 @@ curl -skI --resolve gramps.lucas-festung.dynv6.net:8443:127.0.0.1 https://gramps
 curl -skI -H 'Host: harbor.edusim.lucas-festung.dynv6.net' https://<controlplane-node-ip>:30444   # 404
 ```
 
-## Known limitation: `docker login` through the gateway
+## `docker login` through the gateway
 
-Harbor puts `externalURL` into the registry's token realm. It is still
-`http://<worker-node-ip>:30002`, so through the gateway the UI and API work, but `docker login`
-/ `push` from a company device fails at the token step. Switching `externalURL` to
-`https://harbor.edusim.lucas-festung.dynv6.net` fixes that but moves the LAN pushes and the
-kubelet pulls (homelab-brain) to that hostname too, so it is a separate change (see TODO.md).
+Harbor builds the registry's token realm from the scheme of `externalURL` and the `Host` the
+client sent. `externalURL` is `https://harbor.edusim.lucas-festung.dynv6.net`, so a request through
+this gateway gets the realm `https://harbor.edusim.lucas-festung.dynv6.net/service/token`, also on
+this gateway, and `docker login` / `push` / `pull` work for company devices (with `http`, the realm
+was port 80, which the gateway does not serve). The plain-HTTP NodePort can no longer serve
+registry clients, so my pushes go through NetBird too and the Talos nodes pull through this
+gateway: see [Harbor's README](../../platform/harbor/README.md#which-address-for-what).

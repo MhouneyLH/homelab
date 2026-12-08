@@ -9,16 +9,19 @@ the ArgoCD `Application` at
 ## Image reference (kept out of git)
 
 `deployment.yml` commits a placeholder: `image: homelab-brain/api:placeholder`. The real
-registry host (your worker node's IP) and tag are set directly on the live ArgoCD `Application`
-object instead - never committed, same reasoning as
+registry host and tag are set directly on the live ArgoCD `Application` object instead - never
+committed, same reasoning as
 [Harbor's secrets](../../platform/harbor/README.md#secrets):
 
 ```bash
 kubectl patch application homelab-brain -n argocd --type merge -p \
-  '{"spec":{"source":{"kustomize":{"images":["homelab-brain/api=<worker-node-ip>:30002/homelab-brain/api:<tag>"]}}}}'
+  '{"spec":{"source":{"kustomize":{"images":["homelab-brain/api=harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:<tag>"]}}}}'
 ```
 
-Re-run this (with a new `<tag>`) every time you push a new image - ArgoCD's `selfHeal` won't
+The registry host is Harbor's company hostname, not the NodePort: registry clients cannot use the
+plain-HTTP NodePort since Harbor's `externalURL` is https (Harbor README, "Which address for
+what"); the nodes resolve the hostname to edusim-gateway (Talos host entry). Re-run this (with a
+new `<tag>`) every time you push a new image - ArgoCD's `selfHeal` won't
 pick up a new tag on its own, since nothing in git changed.
 
 Why not just template the IP into a committed file with something like `.env`: raw Kubernetes
@@ -67,7 +70,7 @@ curl -u admin:<harbor-admin-password> -X POST \
 # Username comes back as robot$homelab-brain+cluster-pull. Seal it instead of creating it
 # directly - see main README's Secrets Management section for the kubeseal one-time setup.
 kubectl create secret docker-registry harbor-pull-secret -n services \
-  --docker-server=<worker-node-ip>:30002 \
+  --docker-server=harbor.edusim.lucas-festung.dynv6.net \
   --docker-username='robot$homelab-brain+cluster-pull' \
   --docker-password=<secret-from-response> \
   --dry-run=client -o yaml \
@@ -77,13 +80,22 @@ kubectl create secret docker-registry harbor-pull-secret -n services \
 # Add it to kustomization.yaml's resources, then commit + push like anything else.
 ```
 
-## Node-level registry trust
+The `--docker-server` must be the host in the image reference (kubelet picks the pull secret by
+registry host). The sealed secret committed before the switch to the company hostname was made
+for `<worker-node-ip>:30002`: re-seal it for `harbor.edusim.lucas-festung.dynv6.net` with the
+robot's secret. Harbor shows a robot secret only once; if it is lost, refresh it as `admin`
+(`GET .../projects/homelab-brain/robots` for the id, then
+`PATCH http://<worker-node-ip>:30002/api/v2.0/robots/<id>` with `{"secret": ""}` returns a new one)
+and seal that.
 
-Talos nodes also need to trust this registry (it's plain HTTP, no TLS) before `containerd` can
-pull from it at all - a machine-config patch, not a Kubernetes object. See
-[`src/talos/worker_nodes.tf`](../../../talos/worker_nodes.tf) and the main
-[README](../../../../README.md) for that piece; without it, expect `ImagePullBackOff` regardless
-of how correct the Secret/image reference above are.
+## Node-level registry access
+
+Talos nodes pull from `harbor.edusim.lucas-festung.dynv6.net`, which public DNS resolves to the
+home IP (main traefik, 404). A machine-config patch maps it to edusim-gateway's ClusterIP
+`10.96.0.100` on the nodes (`machine.network.extraHostEntries` in
+[`src/talos/worker_nodes.tf`](../../../talos/worker_nodes.tf)); the gateway has a Let's Encrypt
+certificate, so no registry trust config is needed. Without it, expect `ImagePullBackOff`
+regardless of how correct the Secret/image reference above are.
 
 ## Config
 

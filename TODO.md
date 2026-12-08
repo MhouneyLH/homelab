@@ -23,6 +23,7 @@ See [`src/k8s/apps/infrastructure/edusim-gateway/README.md`](./src/k8s/apps/infr
 
 - NetBird routing peer `homelab-lucas` as a pod in the cluster (Deployment of the NetBird client,
   privileged namespace, setup key as SealedSecret). Until then the company cannot reach the gateway.
-- Harbor `externalURL` -> `https://harbor.edusim.lucas-festung.dynv6.net`, so `docker login` works
-  through the gateway. Needs the LAN pushes and the kubelet pulls (homelab-brain, Talos registry
-  config) moved to that hostname first.
+- Harbor on `https://harbor.edusim.lucas-festung.dynv6.net` for registry clients: needs the routing
+  peer above (my pushes go through NetBird), `tofu apply` in `src/talos` (host entry), the
+  homelab-brain pull secret re-sealed for the hostname and the image override patched (Harbor
+  README, "Which address for what").
