@@ -1,0 +1,33 @@
+---
+# NetBird routing peer "homelab-lucas" for the company EduSim: the only way into edusim-gateway.
+# See src/k8s/apps/infrastructure/netbird-router/README.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: netbird-router
+  namespace: argocd
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/MhouneyLH/homelab.git
+    targetRevision: master
+    path: src/k8s/apps/infrastructure/netbird-router/manifests
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: netbird
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    # the client runs privileged (see deployment.yml); Pod Security Admission rejects that in a
+    # namespace without this label
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: privileged
+        pod-security.kubernetes.io/warn: privileged

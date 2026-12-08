@@ -190,7 +190,7 @@ NetBird mesh (managed in EduSim's platform-ops repository). That traffic goes to
 gateway, a second Traefik with its own IP (`10.96.0.100`, a fixed ClusterIP, port 443 only) that
 serves **only** `harbor.edusim.lucas-festung.dynv6.net` and `n8n.edusim.lucas-festung.dynv6.net`,
 so the company cannot reach any other app via another `Host`. The NetBird routing peer
-`homelab-lucas` has to run as a pod in the cluster. Details, DNS and verification:
+`homelab-lucas` runs as a pod in the cluster ([netbird-router](./src/k8s/apps/infrastructure/netbird-router/README.md)). Details, DNS and verification:
 [edusim-gateway README](./src/k8s/apps/infrastructure/edusim-gateway/README.md).
 
 ### Managing internal communication

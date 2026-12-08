@@ -44,12 +44,10 @@ gateway only.
 ## NetBird routing peer
 
 The routing peer `homelab-lucas` (group `router-homelab-lucas`, setup key `homelab-lucas` from
-platform-ops) **must run inside the cluster**, as a pod: 10.96.0.100 is only routable from pods
-and nodes. The nodes run Talos (no NetBird on the host), so run the NetBird client as a
-Deployment, e.g. in a namespace `netbird` labelled `pod-security.kubernetes.io/enforce: privileged`
-(the client needs `NET_ADMIN` and `/dev/net/tun` to forward and masquerade), with the setup key
-as a SealedSecret. NetBird documents this pattern ("routing peer in Kubernetes", route to a
-`ClusterIP` Service). Not part of this directory yet, see [TODO.md](../../../../../TODO.md).
+platform-ops) **runs inside the cluster**, as a pod: 10.96.0.100 is only routable from pods and
+nodes, and the nodes run Talos (no NetBird on the host). It is the privileged NetBird client
+Deployment in [`../netbird-router`](../netbird-router/README.md), with the setup key as a
+SealedSecret (enrolment steps there).
 
 A routing peer elsewhere in the LAN (VM, Pi) would **not** reach 10.96.0.100.
 

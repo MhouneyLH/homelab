@@ -1,0 +1,16 @@
+---
+# NetBird client state (WireGuard key, peer config). Persistent so a restarted pod is the same
+# peer: the setup key is one-off and expires after 3 days, a new pod without state could not
+# register again. local-path binds the pod to the node that holds the volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: netbird-state
+  namespace: netbird
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 64Mi
