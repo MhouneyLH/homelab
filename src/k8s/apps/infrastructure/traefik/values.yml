@@ -46,6 +46,10 @@ api:
 providers:
   kubernetesIngress:
     enabled: true
+    # Only Ingresses of the "traefik" class. Without this, Traefik also serves every other IngressClass
+    # with controller traefik.io/ingress-controller, i.e. the company hosts of edusim-gateway would
+    # become reachable here as well.
+    ingressClass: traefik
     publishedService:
       enabled: true
       namespace: traefik

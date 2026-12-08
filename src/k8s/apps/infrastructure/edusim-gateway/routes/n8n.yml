@@ -1,0 +1,29 @@
+---
+# n8n for EduSim, served only by edusim-gateway (TLS via Let's Encrypt, HTTP-01 answered by the
+# main traefik). The LAN NodePort 30712 is unchanged.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: n8n-edusim
+  namespace: automation
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod-issuer
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: edusim-gateway
+  tls:
+    - secretName: n8n-edusim-tls
+      hosts:
+        - n8n.edusim.lucas-festung.dynv6.net
+  rules:
+    - host: n8n.edusim.lucas-festung.dynv6.net
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: n8n
+                port:
+                  number: 5678
