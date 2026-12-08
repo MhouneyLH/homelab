@@ -20,15 +20,19 @@ resource "talos_machine_configuration_apply" "worker" {
         install = {
           disk = each.value.disk
         }
-        # Internal Harbor registry (see src/k8s/apps/platform/harbor) is plain HTTP - no TLS,
-        # since it's LAN-internal only. containerd refuses non-TLS registries by default, so
-        # this tells it to treat this specific endpoint as HTTP rather than attempting HTTPS.
-        registries = {
-          mirrors = {
-            "${each.value.ip}:30002" = {
-              endpoints = ["http://${each.value.ip}:30002"]
+        # Images from the internal Harbor (src/k8s/apps/platform/harbor) are pulled from
+        # harbor.edusim.lucas-festung.dynv6.net: Harbor's token realm is https on the hostname the
+        # client used, so the plain-HTTP NodePort (and the former http mirror for it) no longer works
+        # for registry clients. Publicly that name resolves to the home IP (main traefik, 404), so
+        # the nodes map it to edusim-gateway's ClusterIP, which they reach through kube-proxy's rules
+        # in the host network namespace. The Let's Encrypt certificate matches: no registry config.
+        network = {
+          extraHostEntries = [
+            {
+              ip      = local.edusim_gateway_ip
+              aliases = [local.harbor_hostname]
             }
-          }
+          ]
         }
       }
     })

@@ -2,11 +2,20 @@
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
-# Internal-only for now (see main README's "Managing internal communication" NodePort table) -
-# no ingress/TLS/public DNS. Node IPs are treated as sensitive in this repo (see main README,
-# .env), so this stays a placeholder here - swap <worker-node-ip> for the real one locally, same
-# as with any other NodePort service.
-externalURL: http://<worker-node-ip>:30002
+# externalURL: the address Harbor tells clients to come back to. For the registry only its scheme
+# matters: an unauthenticated `docker login`/`push`/`pull` gets
+# `WWW-Authenticate: Bearer realm="<scheme of externalURL>://<Host the client sent>/service/token"`
+# (harbor-core, src/server/middleware/v2auth), and the client fetches its token there. The UI uses
+# the full URL for links and `docker push` hints, webhooks for payloads.
+#
+# https, because registry clients now use the company hostname served (TLS, Let's Encrypt) only by
+# edusim-gateway (../../infrastructure/edusim-gateway). With http the realm of a gateway request was
+# http://harbor.edusim...:80, which the gateway does not serve, so `docker login` failed there.
+# Consequence: registry clients can no longer use the plain-HTTP NodePort (its realm would be
+# https://<node-ip>:30002, a TLS request to an HTTP port). Pushes go through NetBird, the nodes pull
+# via a Talos host entry - see README.md next to this file, "Which address for what". The NodePort
+# keeps serving the UI and the API on the LAN.
+externalURL: https://harbor.edusim.lucas-festung.dynv6.net
 
 expose:
   type: nodePort
