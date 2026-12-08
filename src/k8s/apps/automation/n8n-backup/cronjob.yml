@@ -1,0 +1,90 @@
+---
+# Daily backup of the n8n data directory (PVC n8n-main-persistence, mounted at /home/node/.n8n in n8n).
+# Unlike gramps-backup this needs no kubectl exec: the job mounts the n8n PVC directly. Both are
+# local-path volumes on hl-worker-01, so the job lands there and shares the volume with the running pod.
+# SQLite is copied with the online backup API (sqlite3 .backup), which is consistent while n8n writes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: n8n-backup
+  namespace: automation
+spec:
+  schedule: "30 2 * * *" # every day at 2:30 am (gramps-backup runs at 2:00)
+  timeZone: Europe/Berlin
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      # delete the job pod after one hour so it does not keep the PVCs in use
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          restartPolicy: OnFailure
+          nodeSelector:
+            kubernetes.io/hostname: hl-worker-01
+          containers:
+            - name: backup
+              image: alpine:3.22.4
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+
+                  apk add --no-cache sqlite tar
+
+                  SRC="/data"
+                  TARGET_DIR="/backup/archives"
+                  TS=$(date +%Y%m%d-%H%M%S)
+                  TARGET_FILE="$TARGET_DIR/n8n-$TS.tar.gz"
+                  WORK=$(mktemp -d)
+
+                  mkdir -p "$TARGET_DIR"
+
+                  if [ ! -s "$SRC/database.sqlite" ]; then
+                    echo "No n8n database at $SRC/database.sqlite; aborting backup"
+                    exit 1
+                  fi
+
+                  # Consistent copy of the live database (WAL mode; waits up to 60s for locks).
+                  sqlite3 -cmd ".timeout 60000" "$SRC/database.sqlite" ".backup '$WORK/database.sqlite'"
+                  CHECK=$(sqlite3 "$WORK/database.sqlite" "PRAGMA integrity_check;")
+                  if [ "$CHECK" != "ok" ]; then
+                    echo "Integrity check of the database copy failed: $CHECK"
+                    exit 1
+                  fi
+
+                  # Archive: the database copy plus everything else in the data directory (config, nodes,
+                  # storage, git). The live database files and the constantly written event logs are skipped.
+                  # The config file holds the encryption key, so the archive is as sensitive as the key.
+                  umask 077
+                  tar -czf "$TARGET_FILE.partial" \
+                    --exclude='./database.sqlite' \
+                    --exclude='./database.sqlite-*' \
+                    --exclude='./n8nEventLog*.log' \
+                    --exclude='./crash.journal' \
+                    -C "$SRC" . \
+                    -C "$WORK" database.sqlite
+                  mv "$TARGET_FILE.partial" "$TARGET_FILE"
+                  rm -rf "$WORK"
+
+                  ls -lh "$TARGET_FILE"
+
+                  # Keep only 30 days of backups.
+                  find "$TARGET_DIR" -type f -name 'n8n-*.tar.gz' -mtime +30 -delete
+                  find "$TARGET_DIR" -type f -name 'n8n-*.tar.gz.partial' -delete
+              volumeMounts:
+                - name: n8n-data
+                  mountPath: /data
+                - name: backup-data
+                  mountPath: /backup
+          volumes:
+            # Mounted read-write on purpose: SQLite readers of a WAL database need write access to the -shm file.
+            - name: n8n-data
+              persistentVolumeClaim:
+                claimName: n8n-main-persistence
+            - name: backup-data
+              persistentVolumeClaim:
+                claimName: n8n-backup

@@ -1,0 +1,23 @@
+---
+# n8n encryption key (N8N_ENCRYPTION_KEY), wired via existingEncryptionKeySecret in ../values.yml.
+# n8n encrypts all stored credentials with it: losing or changing it makes every credential unreadable.
+# Back it up (see ../README.md, "Encryption key"). Rotate only together with a fresh/empty database:
+#   openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic n8n-encryption-key -n automation \
+#     --from-file=N8N_ENCRYPTION_KEY=/dev/stdin --dry-run=client -o yaml \
+#     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+#         --format yaml > sealed-secrets/n8n-encryption-key-sealed.yml
+# Wave -1: ArgoCD waits until the Secret is unsealed before it rolls the n8n Deployment.
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-encryption-key
+  namespace: automation
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    N8N_ENCRYPTION_KEY: AgCW6ImXP4T4dgSOOrgvqvJDwA9YJEDRGfTHEJF9ahG1OOpVsn2/1dQMIUsPhMXl/5o//4iFrXkG4QQy+A7uwLnS6N/2reYT11qf+j4jzd7r5TiVm+06/fN/W1TgESxR1SOwhoVDAixc7FCb49+O16FZ5N4f5hiHy9aojJqoLU72dQb2li5NhYLN4X1N1e7p2iJlbk3VOkwjZXvTc0qmo9k4yl2aJeoWDMtl5t8U8Wrxt2XnQckkYnjEmeyeCCGRGJg983t40n5+Bph3+xYf1KqF9Ba+pzPKuuuIVNI6GahAWd4Bg/5X5qxv5Gk6nSwUPqQtd+fgzrf5DtHei705sVnCM6Q+9qnWzTDFJr6d0Lewa/3FplwFJ+GI4LMbWIcA6xP6CwyCM51zh/WLPxiKoufg1wuc0NqhAiT2iRKYZznGES1hD99+YEAEsxAubaKYH1fQ9a5GTqrgv69fMJAvmaJJH1BYQvxLN6uDzza8+PfJjBLPQDLBGeRYMcwStho3Ww2oZOv5LKEQobSzxxdCohhnfeZHyShfiJaDqBNoxlik/GnE47XJvxn1pSM0e8zX+rHN/t7Dn5jgQ7aIOZd4wPNUAGiVGHVqaQ3+zQr4+dWK9vvFJyrcWOgg7Eta64Sg2rjfyyqbiH8uctHCGQlgqvxzzEbjTouMBc4yOhksGSz1aOjUbOAHqk46OX0vZ2RIJHzugAoYJ8GMtxc+G/vSFUsx+PzxP5Hs510nT6mZ7Tg/D1jrgonIWDujyfHHYQh2GILL04cz+e8DyDaw77waz/Ff
+  template:
+    metadata:
+      name: n8n-encryption-key
+      namespace: automation

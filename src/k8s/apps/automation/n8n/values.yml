@@ -6,7 +6,28 @@ service:
 nodeSelector:
   kubernetes.io/hostname: hl-worker-01
 
+# Fixed encryption key from sealed-secrets/n8n-encryption-key-sealed.yml (key N8N_ENCRYPTION_KEY).
+# Without it the chart generates one with Helm `lookup`, which ArgoCD cannot run: every sync rendered a new random key.
+existingEncryptionKeySecret: n8n-encryption-key
+
+# One SQLite writer at a time: stop the old pod before the new one opens the database on the same PVC.
+strategy:
+  type: Recreate
+
 main:
+  # /home/node/.n8n (SQLite database, config, nodes) on a local-path PVC on hl-worker-01 (claim n8n-main-persistence).
+  # Before this the directory lived on the container overlay, and every pod replacement wiped all data.
+  # local-path creates the volume directory with mode 0777, so the node user (uid 1000) can write it.
+  # Daily backups: ../n8n-backup (see README.md).
+  persistence:
+    enabled: true
+    storageClass: local-path
+    accessMode: ReadWriteOnce
+    size: 5Gi
+    annotations:
+      # ArgoCD ignores helm.sh/resource-policy; never delete or prune the data volume from git.
+      argocd.argoproj.io/sync-options: Delete=false,Prune=false
+
   # Secrets injected as env vars (envFrom). The chart has no extraEnvVarsSecret key, so that never worked.
   # n8n-owner: applied by hand with scripts/apply-n8n-secrets.sh (must exist, or the pod will not start)
   # n8n-hetzner-alert: SealedSecret in sealed-secrets/, synced by ArgoCD

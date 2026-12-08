@@ -1,0 +1,25 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: n8n-backup
+  namespace: argocd
+spec:
+  project: default
+
+  # Only the top level of the directory is synced; manual/ holds the restore helper, applied by hand.
+  source:
+    repoURL: https://github.com/MhouneyLH/homelab.git
+    targetRevision: master
+    path: src/k8s/apps/automation/n8n-backup
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: automation
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
