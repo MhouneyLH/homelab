@@ -1,0 +1,55 @@
+# edusim-gateway: a second Traefik release that serves ONLY the company hosts (Harbor, n8n).
+# Reached only through the NetBird routing peer (see README.md next to this file).
+
+# own IngressClass; never the cluster default (that stays the main "traefik" class)
+ingressClass:
+  enabled: true
+  isDefaultClass: false
+  name: edusim-gateway
+
+providers:
+  # no IngressRoute/Middleware CRDs: nobody can attach extra routes to this gateway via CRDs
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+    # only Ingresses with ingressClassName: edusim-gateway ...
+    ingressClass: edusim-gateway
+    # ... and only in the namespaces of the company apps
+    namespaces:
+      - platform # Harbor
+      - automation # n8n
+    publishedService:
+      enabled: true
+
+# no dashboard/API on the company gateway
+api:
+  dashboard: false
+
+# Own, fixed virtual IP from the cluster's Service range (Talos default 10.96.0.0/12, lower
+# "static" band 10.96.0.0-10.96.0.255, so dynamic allocations will not take it). Not a LAN IP:
+# only reachable from inside the cluster, i.e. through the NetBird routing peer pod.
+# platform-ops: homelab_lucas_services = { harbor = "10.96.0.100", n8n = "10.96.0.100" }
+service:
+  enabled: true
+  single: true
+  type: ClusterIP
+  spec:
+    clusterIP: 10.96.0.100
+
+# HTTPS only (NetBird allows TCP 443 only). ACME HTTP-01 challenges are answered by the main
+# traefik (letsencrypt-prod-issuer solver uses ingressClassName: traefik), so no port 80 here.
+ports:
+  web:
+    expose:
+      default: false
+  websecure:
+    exposedPort: 443
+    expose:
+      default: true
+
+logs:
+  general:
+    level: INFO
+  access:
+    enabled: true
