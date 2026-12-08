@@ -1,0 +1,19 @@
+---
+# Discord webhook of the Hetzner stock-alert channel, injected into n8n as HETZNER_ALERT_DISCORD_WEBHOOK_URL
+# (main.extraSecretNamesForEnvFrom in ../values.yml). Rotate (file holds only the URL):
+#   kubectl create secret generic n8n-hetzner-alert -n automation \
+#     --from-file=HETZNER_ALERT_DISCORD_WEBHOOK_URL=<(tr -d '\r\n' < alert-webhook.txt) --dry-run=client -o yaml \
+#     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+#         --format yaml > sealed-secrets/n8n-hetzner-alert-sealed.yml
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-hetzner-alert
+  namespace: automation
+spec:
+  encryptedData:
+    HETZNER_ALERT_DISCORD_WEBHOOK_URL: AgDPPo28K8CNPz5OXyJr5vTOq7CTn1bFILnUsaXrgVpOemV3NcgyOyZmf9fvZputAz3MpL+21u7+VQ6PEWroUiq/vzuGtvMA4irdyeE4nMTgESF3nYxRthLTv55eDpQjtGfU2gOGUGyEi1azt9btRTjY3h1VbTzOqRaEwb1wKp3OSsDFhm2UI1kgUJ7UA6HNJk14ugrs3nD2p1248afySJbCRuKsa7G0DcKNLytB1/eUqTSazB3W+fRgwzmcB6sroNOm4qtZPrtWk9b5u9cGm+/QpwA/ysuay6ETnag2yQ6LPLpJgohXUuZ7+d0w49gp1TroMo1FNq8SC2btjmtYaxOXP56NavdusqSu3QcL2sjd3Zhet79HPlT3PBtFpCVTwsQ3dy1gVahJPYYS/kBCTC0AogojUjEubBFDKLe+9XxZGE8D6RNenDyZHdLhqnOJugmGV2mTHewxpLnQLZcvmjtaYZaYAvw5F3lwLvy7aE/Lmlnk8u1qFTXxiM7UWrbxMHmSbfBdVywLesxOeSSDMYxyF3mXJZfCJ8P7WQbmw1oWugtpPwHTHX+sDWNPD57gIzSue+lwaxng7Q/P5yQ4DNA5YJap6dQNCccyZhFi66j+HfgOT1QFb6lVG+v+rkUC1ivLJd5F0euaEPE4UsBwLuH4GKnWRRgZs9IHsaQdziSOBTI0JeEXXwk3giMyKbEAhWKqUu+ge95SdDbPqMWsQBwBoSs+g5jZd6361NYslRdyxW470GWbaB3BtFzioidSxO0pOqCxnFq2AfdUeAys1RhTwdhjBdVKSdG0ztEu32/I37OXVvCBYpwaqKYyFcixmhRAIX9RDugynKnGQ1R6kLLJjcTsqlf3DiLK
+  template:
+    metadata:
+      name: n8n-hetzner-alert
+      namespace: automation
