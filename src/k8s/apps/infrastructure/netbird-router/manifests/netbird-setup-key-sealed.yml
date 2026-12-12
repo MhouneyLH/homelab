@@ -1,0 +1,14 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: netbird-setup-key
+  namespace: netbird
+spec:
+  encryptedData:
+    NB_SETUP_KEY: AgCD/nJlA/XUu+1mXFEu4Ztzuh9KNecP/117VFah9asUTj0O2Gd8x2jy6h4l1swLPh4qUTdOLnV5YkHGpK2qyKAZfYp0NMwXCRAXYcU3EBfoR1nlr9G7MgMKjm+v8BciM5hSmJbhsB4Xsuw4NjnpG4FJU/wiLYo+KCaRXfZn0n7NAPioBz6SJq2VANqUAfHKs99CosF/pQwgtYu0dc01zKkuHmnD343SwPZrlKZqNmHhlEQTxk17riy0XBUg1PfM1IkWG7qF7Lis1R4466RcFlPjgDOVx7NtJ4F5LSVGre3zJRZoNIK16MbiFUS9K50tyE7UjtLAlmoDG/uikuVo3W8rRA2k5R/wI1/+ij4p8/sfejUIZIMjnXtBM9P1o7u0VluOF7/JVQCkkSiYBeqtXFxEizVXOZwpB5mNMN/2y1BQNsnVx5dNI764zMIfH9zT6FoEM2E5YkFpUXulrqTzH8hNvJDWgzwQB4/3vCeY4nnmMptoEjSTo4KYkOadrJBqpD+buDojTIp4hp6mDE5Pn7/TQMkP1CofkE0dda1umOjBslmEOIVPHW4X/T6mwHyWfAffBTou3OCaNKaOSlggkaIUpdYAgJLpc9yA23339RTOq8t1yOeGtnHuHP8sUAxqzh6Kxbj20mvuIZw8sRqEatDxin/6KK1CUnPbw2g35/05MfzB1T7j5mYRgzNg/4TwRM0orueEjzA062izQHPTILwVflY35QYvAjAksgGWC4AXAbInk5c=
+  template:
+    metadata:
+      name: netbird-setup-key
+      namespace: netbird
+    type: Opaque
