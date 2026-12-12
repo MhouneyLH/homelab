@@ -1,0 +1,25 @@
+---
+# Security breaches and news of EduSim (private platform-ops repository, apps/n8n: "Security breaches and news"),
+# injected into n8n as env var (main.extraSecretNamesForEnvFrom in ../values.yml):
+#   SECURITY_BREACHES_DISCORD_WEBHOOK_URL  Discord webhook of the breaches channel
+# Rotate (webhook.txt holds only the URL):
+#   kubectl create secret generic n8n-security-breaches -n automation \
+#     --from-file=SECURITY_BREACHES_DISCORD_WEBHOOK_URL=<(tr -d '\r\n' < webhook.txt) --dry-run=client -o yaml \
+#     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+#         --format yaml > sealed-secrets/n8n-security-breaches-sealed.yml
+# then add the sync-wave annotation again. A changed Secret does not restart n8n: kubectl -n automation rollout restart deploy/n8n
+# Wave -1: ArgoCD waits until the Secret is unsealed before it rolls the n8n Deployment (envFrom of a missing Secret blocks the pod).
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-security-breaches
+  namespace: automation
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    SECURITY_BREACHES_DISCORD_WEBHOOK_URL: AgBkQMGUwEfE/Nq2N9P5CKSUnaer2fOC+LPFGZ5vHAWPTZcGr5K1Mt+kHdsSDdPDgxFn2mQVVzf8Y7YYg+yCfqvD7PRciCLf/sOZqaFY+uJXhXtMEhhtxX81r9BXEtnwS3BFhtN+3BNs8h7WV92UMCT33fETC1oWo9mI9jslsQ++Dpdg5jSKQaAzn/TBDmVvVhoFI/UDwqub6m1xx7ORXSOfNU9zdcFb8YXtogW/RgZ8cGRlCuU/ZWAGqXKz4UwbPd4LgtpUE/0fYGYu3Iaj2du0Wk4kKY1DqFmPsm2g+oJqGe8TqkaXXy2yNdfdWv4SMRwIK0FDN/3sGbNt74aeUwngejhYdqmxKB1a7N5fulIZs0u2ojhxaS13uG//RUiHkrtXQgxLub/xm/xeVZT+VO3gyZQzO9xyn4Zkj/P9noi45h5yDBPFOqoOQHgxnkA611jZTJyTPHr9T2905KpmURPa0IMyYAMz3RWl7L4we/3DfQjCb9dCrwGRQHqAMP+1Nccf/DTv693Oa6EIFeWXuQY+hh2HMQbpv7CHb2lKgRcAA0d35SpSSUSr49yPXS8N8YoBf2Jgp1Me8MWaLoM7wbzk43/6KgvB/KYDiHLA9oT8Jpx/hjzIE8Ddq2uxLc6yAm/6m9iRNM6KeNBleKrDDuRUggzSZgYYmTGeVOWgeB0J7MtIAVzqYonyGitvHNDYjSXXcp0r0ALjF47rWiMF/9dOCJEdy1hM47SWIm0e0laE+sp1IQVM7n1LZE3KxKQqJ6008qAwwV9m5mqSJCmsHhFAlvz+Anh2XwWeZYu5LN6MM2Kvwm+30Hsjz/uuJrAOzC6DypyfpyUSZb5qV5qbXig3cpT5bW5uFddM
+  template:
+    metadata:
+      name: n8n-security-breaches
+      namespace: automation
