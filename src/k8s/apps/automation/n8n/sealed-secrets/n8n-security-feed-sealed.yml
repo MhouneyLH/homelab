@@ -1,0 +1,32 @@
+---
+# Security feed of EduSim (private platform-ops repository, apps/n8n: "Security news feed" and "Harbor scan to Discord"),
+# injected into n8n as env vars (main.extraSecretNamesForEnvFrom in ../values.yml):
+#   SECURITY_FEED_DISCORD_WEBHOOK_URL  Discord webhook of the security channel
+#   SECURITY_FEED_HARBOR_ROBOT_USER    read-only Harbor robot account of the project ecr (robot$ecr+security-feed)
+#   SECURITY_FEED_HARBOR_ROBOT_TOKEN   and its secret, for the weekly overview
+# Rotate (webhook.txt holds only the URL, robot.env the lines HARBOR_ROBOT_USER=... and HARBOR_ROBOT_SECRET=...):
+#   kubectl create secret generic n8n-security-feed -n automation \
+#     --from-file=SECURITY_FEED_DISCORD_WEBHOOK_URL=<(tr -d '\r\n' < webhook.txt) \
+#     --from-file=SECURITY_FEED_HARBOR_ROBOT_USER=<(grep ^HARBOR_ROBOT_USER= robot.env | cut -d= -f2- | tr -d '\r\n') \
+#     --from-file=SECURITY_FEED_HARBOR_ROBOT_TOKEN=<(grep ^HARBOR_ROBOT_SECRET= robot.env | cut -d= -f2- | tr -d '\r\n') \
+#     --dry-run=client -o yaml \
+#     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+#         --format yaml > sealed-secrets/n8n-security-feed-sealed.yml
+# then add the sync-wave annotation again. A changed Secret does not restart n8n: kubectl -n automation rollout restart deploy/n8n
+# Wave -1: ArgoCD waits until the Secret is unsealed before it rolls the n8n Deployment (envFrom of a missing Secret blocks the pod).
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-security-feed
+  namespace: automation
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    SECURITY_FEED_DISCORD_WEBHOOK_URL: AgA+ndPj8e5R48eR/Gu1MINH067QsU3RrwcApu7VGMvxZb88/mVZ+sGaRdhOCTno7mPmeyA0IZqeHVhKm1kOcLlyklUz6v8Hb3WwgV3Ze8lPg9AFMO8dQJSsuK5ukEMT50ywkaF6pzvC3OfXHHX5PaQ6veFomL1954t0T7eyjSOYWyGBpDMW/znsrbsqwNRzXE3mt5oMDhF+hZlub8HUv6HQjhXb/KErMjDq8jxbYru2jVfUZB6NJTsQDAPahb2bq0GPbbnPeJpVhuy4JiD1ZXyOnyCNboENo+27BCovcSPi4phpwiU4bQVcGPYHo+zmh/aYxcAjRZQdT3+n6qLarzPAXRtHWAQq4Q8olVeTKgt47jv7MStUR0src4/xgUP11ZwfSPMhHF49ARmVd47n1AfG6W778aJEhEoaZnhp4RcNYUvAeXvP6tCykC9EMinYxL//tAxyw4LRKTiM2Wz0huQAUjJDRbz3I1CTBpGXYFZ6QplOtnG0Z8zimrh6haztzFIV9Ro2Dwp3w0KwJBeE+XtGYaTNuBUqb0N2XLl9qQY4hd/xdIDARE3iniM7iFRpxwAN0gSwjZjBqhgxGVB408UgBK2kxVT+B7CDZWK+UbwRzWay2CplSlcblRa1AUnPSbg8GAVt978Z7Ve9Gva+4jk7XyZmJBXdOxLHRmSk7G2GISBvMmLVwCC2UTLIEjNOHk7mt8fHkxjlGOPdq5h74oqltX6aj0l4B0cb3/cggYiyoe/25nXgjOdckKYq9F6YWQzmnMvP8ux1CkLCvfQ4moWdAyi2ElaU97e9lE2e0e2NiAd5wVfRulvVD/Doak2V6rznvpbe3GPKIeAWSo9QYRaTTXDTrcDHR+B8
+    SECURITY_FEED_HARBOR_ROBOT_TOKEN: AgAIuQUTgTgEA677pU8R/1EUq4byF1hSwSekz+SQZZYEcNY3hFBUXZQzFSgkmF4ixNre0ODfmqzsH5g9mYNrtxokrRAs1VWHikgC0+QbP/P9a4CLbSGZRY7wJU2qkP9oQjcwEesRQDJIwIzRChkZOhNNlzupibvy/Z65JHPI1ErB/Zle8d0bph80u/Tp9ItTs0/zZK/qJnxrax3GJDknHLenhUL4X8Z2EVTx7HNvIFyIV8yiscpGILbEMD2xWwna6C7jYCx+XbmSn8xU4pKjuHwsvga4tSoJKHCK+4n5bj+VVydm7sz5GairiCIpuDdh9ScCmCKNfE7/UQjt3liMZdy0slkDBb7kknbfSC+2kFrcCiCpiHiiPe3epon9Amz6jABiNjVxFAlG2Z6weUbn2i+xZcPXPsV/bsILiqZWpnIcGBtHiZeyaOjWr2HSLdTn4Q0VM+uS7+VB1JcdTaKUupLt2i9408ujx2qf48bN6GY5Op0DlwVNVG2f9Cp+qc9gbc0lLcYTDCEbHO+M9SBG4YmKkPJoeD3qr997aMN7rnyfmVzsHbBgzCdQDNybeVA1SrHGV2HwvyrnDkaPHQ121u01mDDeyifucmJbja1JM9C6efsMq66KCf4XsW9c+Ct3VdN9UNnK4iNu365Xv9xqwCgBD5JhvVHlPtKT2JMSc9jFpI2EUDLJhyoE2pLUjhYxn+xo+RhNvIi3k1wRH8txB+qrAnM4fD8x+yatQ6/0uWnsdiPEllvsTu0s
+    SECURITY_FEED_HARBOR_ROBOT_USER: AgAcJjx79uz3HikaqqrrtKvAeDwsiPjd4zPGs9QU+7aSXSHPT8IsPSd5aoimlCWZy/+PNBvQl1p5qlu40d5DF6woEks9ds6NRaRuAIBR92/bkMipZgA4oj6BljODDYEHfXkGqwjs7JSo0gppIevKDX2N+6t48kDHiHjriknCgBCLIKGygmqLaA/XZqwzuT0PpIraWYe46YrU5nbluxBWB0NAfi+SBOutEy1y7UYwZlUXLuywoSEMUKl2EGXKVuWSwnv50PWJ1arEyNuetnmTrYvfwScEWZ1tXXSyPaxQOXPlfQ266Lm9AhdKz9e/05/5F5I0zps/V50dKNG7Wqn9EjAgDdjq7rvzzqWMspitFAvkl12+1wbGSGtGIS9NKsMnoVBvKuggzNN7NPJ09IKpHiggckbRxMGk4CSTD4Fu7JGfcKCs4H9iffQjLpD8lcZSGQwByZWXIdRKFIGyltbah5/SV7ZkebEktp/zRVBKKUjRsNVxQNxe1YaIDK1RqDIYHscFB/TXZd2YjKDgmonTMB4uIqp1sgycAwjU5ns2lb38LqrurtVg5m2dpMnDjtJEUHaCWNq8Uh6k9JK4OtqLlhAY5ReejmRddptZMi4rwon7zhriL92NEoWftSpif7DU4p2zET27PYYwy8TNoH6/ym5WkkF9X87XzjDJDv4zlKXZ2WBDU3/T8IVtxo4+M0RGhba8F1WcgObUMhzo/7bHh9rVuEox8v7Ssw==
+  template:
+    metadata:
+      name: n8n-security-feed
+      namespace: automation

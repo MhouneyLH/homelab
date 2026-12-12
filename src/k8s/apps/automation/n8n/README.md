@@ -130,6 +130,12 @@ with the current one. Recover the old key first (Bitwarden) and seal it as `n8n-
 
 - `n8n-owner`: applied by hand with [scripts/apply-n8n-secrets.sh](../../../../../scripts/apply-n8n-secrets.sh)
 - `n8n-hetzner-alert`: SealedSecret in [sealed-secrets/](./sealed-secrets)
+- `n8n-security-feed`: SealedSecret in [sealed-secrets/](./sealed-secrets) (Discord webhook of the EduSim
+  security channel and the read-only Harbor robot account; the workflows reach Harbor in-cluster at
+  `http://harbor.platform.svc.cluster.local`, and Harbor calls n8n at
+  `http://n8n.automation.svc.cluster.local:5678/webhook/harbor-scan`)
+
+A changed Secret does not restart the pod: `kubectl -n automation rollout restart deploy/n8n`.
 
 ## Workflows
 
