@@ -1,0 +1,29 @@
+# Basic auth for n8n's /metrics on edusim-gateway (router n8n-metrics@file in ../values.yml).
+# Key "users": one htpasswd line "prometheus:<bcrypt hash>", mounted at /etc/traefik/n8n-metrics-auth/users.
+# The plaintext password lives only in the GitHub secret N8N_METRICS_BASIC_AUTH_PASSWORD (environment
+# production of EduSim-Engineering-GbR/feuersim-backend); the production Prometheus scrapes with it.
+# Rotate:
+#   PW=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 40)
+#   kubectl create secret generic n8n-metrics-basic-auth -n edusim-gateway \
+#     --from-file=users=<(python3 -c 'import bcrypt,sys; print("prometheus:" + bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PW") \
+#     --dry-run=client -o yaml \
+#     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+#         --format yaml > sealed-secrets/n8n-metrics-basic-auth-sealed.yml
+#   gh secret set N8N_METRICS_BASIC_AUTH_PASSWORD --repo EduSim-Engineering-GbR/feuersim-backend --env production --body "$PW"
+# then add the sync-wave annotation again. Traefik re-reads usersFile only on restart:
+#   kubectl -n edusim-gateway rollout restart deploy/edusim-gateway-traefik
+# Wave -1: the Secret exists before the Traefik Deployment mounts it.
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-metrics-basic-auth
+  namespace: edusim-gateway
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    users: AgAykzTZ1EyxpKWCM1UQYysHNeNbzJq2CutTCQ9cuRWuiFiHv04kkfryH7cXspTLSl72E2wQW33yZcKFpU3cggYJcdOnBtzWZwY7kC5fapLnET65H5mAbLuNCm6NN5GiXV6U8e2Z90ZdH6xXHuWXgFdHgu0YYFEpUoBIBrKhKS53q46/e405FIi6RO0auvF0HixXjNAcHYl1V5oVm6+JHc7qYbs/SOMEyZeenQ7Ejsiq4chf5KcQTn1YOKqm2NSuOJnmch2kY7F0EhV82qdTqjQe1hU1lnQ+IZbaZi7wteMjaAHmQOAHHhG8pLL/OzFkx82N7rYwvRlTNZZcrMtSxlWhjuxKGUcYA/mMqLy2rd7DYyibidz7ppsNV0ZdoszNrw1hlurtxoyv48Ex20Ft55Ba3NGrC5oA7+CoUJVCWHAoyDvkcvDSKxB5QHuqexpwbLu8va0iaw2pwNAkrP19Giux9JyH9zTyp2uKaHnJRIsNO2W27wXATS/BbFu9BgG643CzIU+eNopMpAfIgkP2IfT3lXi4Y2eVheCgCpho2R6JPlG2VxTyLsXW0VPLpDefRkchNlcDB4qPrbfzJ+/CFJAjwnSscRLsXgLpa+xeQ42Roc/OWpPCmzvNHlRoCPMeyd08KkLQQtdD4MCD4F2iPXcKF6QqXGZDHpt4gWAk2LNm5MJsuIPRnomf//WYpLmJpsdDG6/Y/9w7aNdKyn9RFBplrfYyy5F3VLYlWk4V6JUp/gW7R/AWePU2HRF2RU8CkLseBBCuB2B2ltj+C1n8hDDAfHqSO2W9vrk=
+  template:
+    metadata:
+      name: n8n-metrics-basic-auth
+      namespace: edusim-gateway

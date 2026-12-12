@@ -30,6 +30,11 @@ spec:
       targetRevision: master
       path: src/k8s/apps/infrastructure/edusim-gateway/routes
 
+    # basic auth of n8n's /metrics route (file provider in values.yml)
+    - repoURL: https://github.com/MhouneyLH/homelab.git
+      targetRevision: master
+      path: src/k8s/apps/infrastructure/edusim-gateway/sealed-secrets
+
   destination:
     server: https://kubernetes.default.svc
     namespace: edusim-gateway

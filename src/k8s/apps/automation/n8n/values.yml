@@ -63,3 +63,8 @@ extraEnvVars:
   N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL: "true"
   N8N_METRICS_INCLUDE_NODE_TYPE_LABEL: "true"
   N8N_METRICS_INCLUDE_API_ENDPOINTS: "true"
+  # workflow events (started, success, failed, ...) as counters, e.g. n8n_workflow_failed_total
+  N8N_METRICS_INCLUDE_MESSAGE_EVENT_BUS_METRICS: "true"
+  N8N_METRICS_INCLUDE_WORKFLOW_NAME_LABEL: "true"
+  # /metrics is also served to the production Prometheus of EduSim, only through edusim-gateway with
+  # basic auth (router n8n-metrics@file in ../../infrastructure/edusim-gateway/values.yml)
