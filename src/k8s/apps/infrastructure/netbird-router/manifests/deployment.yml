@@ -11,10 +11,10 @@ metadata:
   labels:
     app: netbird-router
 spec:
-  # 0 until the sealed setup key exists (README.md, "Enrolment"); set to 1 in the same commit
-  # that adds manifests/netbird-setup-key-sealed.yml. One replica only: a single NetBird peer
-  # with persistent state (more replicas would need one peer and key each).
-  replicas: 0
+  # One replica only: a single NetBird peer with persistent state (more replicas would need one
+  # peer and key each). The sealed setup key (netbird-setup-key-sealed.yml) is used only for the
+  # first registration (README.md, "Enrolment").
+  replicas: 1
   strategy:
     type: Recreate # the state volume is ReadWriteOnce
   selector:

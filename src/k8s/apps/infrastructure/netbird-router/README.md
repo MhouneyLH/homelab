@@ -15,34 +15,34 @@ the only way the company's NetBird mesh reaches this homelab, and it reaches onl
 | Privileged | Namespace `netbird` with Pod Security `privileged` (set by the Application). The client enables IP forwarding in the pod's network namespace, manages iptables/nftables (masquerade, route ACLs) and may need `/dev/net/tun`. NetBird's own manifest uses only the capabilities `NET_ADMIN`, `SYS_ADMIN`, `SYS_RESOURCE`; that would need `net.ipv4.ip_forward` as an allowed unsafe sysctl in the Talos kubelet config instead |
 | Hardening | `NB_DISABLE_DNS` (CoreDNS stays the pod's resolver), `NB_DISABLE_CLIENT_ROUTES` (no routes to other company networks in the pod); no Service, nothing listens for the cluster |
 | State | PVC `netbird-state` (local-path) at `/var/lib/netbird`: the peer survives restarts. The setup key is one-off and only used for the first registration |
-| Setup key | Secret `netbird-setup-key` (key `NB_SETUP_KEY`) as a SealedSecret `manifests/netbird-setup-key-sealed.yml`. **Not committed yet**: the key does not exist until platform-ops creates it. Until then `replicas: 0` |
+| Setup key | Secret `netbird-setup-key` (key `NB_SETUP_KEY`) as a SealedSecret `manifests/netbird-setup-key-sealed.yml`, made by platform-ops' workflow **NetBird setup key** (one-off key `homelab-lucas`; nobody saw the plaintext) |
 
 ## Enrolment (once)
 
-1. platform-ops: add `"homelab-lucas" = { group = "router-homelab-lucas" }` to `setup_keys` in
-   `infra/netbird/netbird.tfvars`, PR, apply. The key is one-off and expires after 3 days: do
-   steps 2-4 within that time.
-2. Write the key to a file without printing it (platform-ops `docs/netbird.md`, "Headless
-   device (setup key)", address `netbird_setup_key.device["homelab-lucas"]`), e.g.
-   `~/nb-homelab-lucas.key`.
-3. Seal it (never commit the plain key; see the main README's Secrets Management):
+Done on 2026-12-12. The plaintext key never leaves GitHub Actions of platform-ops:
+
+1. platform-ops: `"homelab-lucas" = { group = "router-homelab-lucas" }` in `setup_keys` of
+   `infra/netbird/netbird.tfvars`, PR, merge (CI applies). The key is one-off and expires after 3
+   days: do steps 2-3 within that time.
+2. Run the workflow there (it seals offline against this cluster's public sealed-secrets
+   certificate, committed in platform-ops as `certs/homelab-lucas-sealed-secrets.pem`):
 
    ```bash
-   kubectl create secret generic netbird-setup-key -n netbird \
-     --from-file=NB_SETUP_KEY=$HOME/nb-homelab-lucas.key --dry-run=client -o yaml \
-     | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
-         --format yaml > src/k8s/apps/infrastructure/netbird-router/manifests/netbird-setup-key-sealed.yml
-   shred -u ~/nb-homelab-lucas.key
+   gh workflow run netbird-setup-key.yml -R EduSim-Engineering-GbR/platform-ops -f key=homelab-lucas -f target=sealed-secret
+   RUN=$(gh run list -R EduSim-Engineering-GbR/platform-ops -w netbird-setup-key.yml -L 1 --json databaseId --jq '.[0].databaseId')
+   gh run watch $RUN -R EduSim-Engineering-GbR/platform-ops --exit-status
+   gh run download $RUN -R EduSim-Engineering-GbR/platform-ops -n netbird-setup-key -D /tmp/nb
+   cp /tmp/nb/netbird-setup-key-sealed.yml src/k8s/apps/infrastructure/netbird-router/manifests/
+   kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets --validate \
+     < src/k8s/apps/infrastructure/netbird-router/manifests/netbird-setup-key-sealed.yml
    ```
 
-   The file must not end with a newline inside the key: `tofu show -json | jq -r` writes one;
-   strip it first (`printf %s "$(cat ~/nb-homelab-lucas.key)" > ~/nb.tmp && mv ~/nb.tmp ~/nb-homelab-lucas.key`).
-4. In the same commit set `replicas: 1` in `manifests/deployment.yml`, PR, merge. ArgoCD syncs,
-   the pod registers as `homelab-lucas` in group `router-homelab-lucas`.
+3. Commit it with `replicas: 1` in `manifests/deployment.yml`, PR, merge. ArgoCD syncs, the pod
+   registers as `homelab-lucas` in group `router-homelab-lucas`.
 
 Re-seal only when the peer has to register again (state volume lost, peer deleted in NetBird):
-new key in platform-ops, steps 2-3 again. The sealed key is useless after its first use or
-expiry, so an old sealed file in git leaks nothing usable.
+new key in platform-ops (new name, e.g. `homelab-lucas-2`), steps 2-3 again. The sealed key is
+useless after its first use or expiry, so an old sealed file in git leaks nothing usable.
 
 ## Verify
 
