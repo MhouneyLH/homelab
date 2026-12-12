@@ -21,6 +21,46 @@ providers:
       - automation # n8n
     publishedService:
       enabled: true
+  # One fixed route of its own (not an Ingress): n8n's Prometheus endpoint for the production
+  # Prometheus of EduSim, behind basic auth. An Ingress cannot do it: n8n (Express) serves /metrics
+  # case-insensitively (/METRICS, /Metrics/ too), so a "/metrics" Ingress path would leave the other
+  # spellings open through the general n8n route. The regex takes every spelling; Traefik matches the
+  # decoded, cleaned path, so %6detrics or //metrics hit this router too. Priority above every Ingress.
+  # IP allowlist is useless here: the NetBird routing peer masquerades, so every company request arrives
+  # from the routing peer pod's IP. User "prometheus", password hash in sealed-secrets/.
+  file:
+    enabled: true
+    watch: true
+    content: |
+      http:
+        routers:
+          n8n-metrics:
+            rule: "Host(`n8n.edusim.lucas-festung.dynv6.net`) && PathRegexp(`(?i)^/metrics`)"
+            priority: 10000
+            entryPoints:
+              - websecure
+            tls: {}
+            middlewares:
+              - n8n-metrics-auth
+            service: n8n-metrics
+        middlewares:
+          n8n-metrics-auth:
+            basicAuth:
+              usersFile: /etc/traefik/n8n-metrics-auth/users
+              realm: n8n-metrics
+              # n8n never sees the credentials
+              removeHeader: true
+        services:
+          n8n-metrics:
+            loadBalancer:
+              servers:
+                - url: "http://n8n.automation.svc.cluster.local:5678"
+
+# htpasswd file of the n8n-metrics router (SealedSecret in sealed-secrets/, key "users")
+volumes:
+  - name: n8n-metrics-basic-auth
+    mountPath: /etc/traefik/n8n-metrics-auth
+    type: secret
 
 # no dashboard/API on the company gateway
 api:

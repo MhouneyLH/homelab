@@ -30,6 +30,18 @@ Company hostnames (port 443):
 | Harbor | `harbor.edusim.lucas-festung.dynv6.net` | `platform/harbor:80` (chart's nginx proxy) |
 | n8n | `n8n.edusim.lucas-festung.dynv6.net` | `automation/n8n:5678` |
 
+### n8n metrics for the production Prometheus
+
+`https://n8n.edusim.lucas-festung.dynv6.net/metrics` (any spelling: n8n matches it
+case-insensitively) is a route of its own: router `n8n-metrics@file` from the file provider in
+[`values.yml`](./values.yml), basic auth user `prometheus`, bcrypt hash in the SealedSecret
+[`sealed-secrets/n8n-metrics-basic-auth-sealed.yml`](./sealed-secrets/n8n-metrics-basic-auth-sealed.yml)
+(rotation steps in that file). The plaintext password is only the GitHub secret
+`N8N_METRICS_BASIC_AUTH_PASSWORD` in the `production` environment of
+EduSim-Engineering-GbR/feuersim-backend. NetBird lets `servers-prod` reach this gateway on TCP 443
+(platform-ops). No IP allowlist: the routing peer masquerades, so every company request comes from
+the routing peer pod's IP. The main traefik serves no n8n route, so `/metrics` is not public.
+
 ### Private access (me, on the LAN)
 
 Unchanged: Harbor `http://<worker-node-ip>:30002`, n8n `<node-ip>:30712` (NodePorts, see the
