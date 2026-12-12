@@ -30,11 +30,12 @@ main:
 
   # Secrets injected as env vars (envFrom). The chart has no extraEnvVarsSecret key, so that never worked.
   # n8n-owner: applied by hand with scripts/apply-n8n-secrets.sh (must exist, or the pod will not start)
-  # n8n-hetzner-alert, n8n-security-feed: SealedSecrets in sealed-secrets/, synced by ArgoCD
+  # n8n-hetzner-alert, n8n-security-feed, n8n-security-breaches: SealedSecrets in sealed-secrets/, synced by ArgoCD
   extraSecretNamesForEnvFrom:
     - n8n-owner
     - n8n-hetzner-alert
     - n8n-security-feed
+    - n8n-security-breaches
 
 extraEnvVars:
   N8N_SECURE_COOKIE: "false"

@@ -135,6 +135,9 @@ with the current one. Recover the old key first (Bitwarden) and seal it as `n8n-
   `http://harbor.platform.svc.cluster.local`, and Harbor calls n8n at
   `http://n8n.automation.svc.cluster.local:5678/webhook/harbor-scan`)
 
+- `n8n-security-breaches`: SealedSecret in [sealed-secrets/](./sealed-secrets) (Discord webhook of the EduSim
+  breaches channel)
+
 A changed Secret does not restart the pod: `kubectl -n automation rollout restart deploy/n8n`.
 
 ## Workflows
