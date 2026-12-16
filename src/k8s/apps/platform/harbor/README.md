@@ -7,40 +7,52 @@ chart values from this directory's [`values.yml`](./values.yml)).
 
 ## Access
 
-Internal-only for now (see main [README](../../../../../README.md)'s "Managing internal
-communication" NodePort table) - no ingress, no TLS, no public DNS. The company EduSim reaches it
-only through [edusim-gateway](../../infrastructure/edusim-gateway/README.md)
-(`harbor.edusim.lucas-festung.dynv6.net`, NetBird only; `docker login` there needs the
-`externalURL` follow-up described in that README). Reachable from any device on the LAN:
+No public ingress. Two ways in (registry clients only through the second, see "Which address for what"):
 
-- UI/registry: `http://<worker-node-ip>:30002`
-- Admin login (`admin`, password: see `harbor-admin-password` Secret below - **not** the chart's
-  documented default `Harbor12345`, that only lasted the first ~15 minutes before this was locked
-  down, see "What Was Broken" below) is for cluster administration only: creating projects,
-  creating user accounts, rotating secrets. Not for day-to-day pushing - see "Pushing images"
-  below for that.
+- **LAN:** UI and REST API on the NodePort `http://<worker-node-ip>:30002` (main
+  [README](../../../../../README.md)'s "Managing internal communication" table).
+- **Company EduSim and me through NetBird:** `https://harbor.edusim.lucas-festung.dynv6.net`,
+  served only by [edusim-gateway](../../infrastructure/edusim-gateway/README.md) (TLS, Let's
+  Encrypt). Resolves to the gateway's ClusterIP only through NetBird DNS (and on the nodes, below);
+  public DNS points at the home IP, where the main traefik answers 404 for it.
+
+Admin login (`admin`, password: see `harbor-admin-password` Secret below - **not** the chart's
+documented default `Harbor12345`, that only lasted the first ~15 minutes before this was locked
+down, see "What Was Broken" below) is for cluster administration only: creating projects,
+creating user accounts, rotating secrets. Not for day-to-day pushing - see "Pushing images"
+below for that.
+
+### Which address for what
+
+`externalURL` (`values.yml`) is `https://harbor.edusim.lucas-festung.dynv6.net`. For registry
+clients only its scheme counts: an unauthenticated request gets `401` with
+`WWW-Authenticate: Bearer realm="https://<Host the client used>/service/token"`, and the client
+(Docker, containerd) fetches its token there. On the plain-HTTP NodePort that is
+`https://<worker-node-ip>:30002/...`, a TLS request to an HTTP port, so **registry clients must
+use the company hostname**; the UI and the REST API do not use the realm and keep working on the
+NodePort.
+
+| Client | Address | How it gets there |
+| ------ | ------- | ----------------- |
+| Company devices | `harbor.edusim.lucas-festung.dynv6.net` | NetBird (routing peer pod, NetBird DNS -> gateway ClusterIP) |
+| My machine, `docker login`/`push` | `harbor.edusim.lucas-festung.dynv6.net` | NetBird connected (I am in the company's `team`); without NetBird no push |
+| Talos nodes, image pulls (homelab-brain) | `harbor.edusim.lucas-festung.dynv6.net` | host entry -> `10.96.0.100` in [`src/talos/worker_nodes.tf`](../../../../talos/worker_nodes.tf), the nodes reach ClusterIPs via kube-proxy; pull secret for that hostname ([homelab-brain README](../../services/homelab-brain/README.md#pull-secret-also-not-committed)) |
+| Browser, `curl` to the API on the LAN | `http://<worker-node-ip>:30002` | NodePort, unchanged |
+
+The UI shows `harbor.edusim...` in its `docker push` hints and links.
 
 ### Pushing images from your local machine
 
-Two one-time setup steps, then a normal `docker build`/`push`.
-
-**1. Trust the registry.** It's plain HTTP (no TLS, since it's internal-only) - Docker refuses to
-talk to a registry over HTTP unless told to. Linux native Docker:
+With NetBird connected. TLS with a real certificate, so Docker needs no `insecure-registries`
+entry any more (an existing `<worker-node-ip>:30002` entry can go):
 
 ```bash
-sudo tee /etc/docker/daemon.json <<'EOF'
-{
-  "insecure-registries": ["<worker-node-ip>:30002"]
-}
-EOF
-sudo systemctl restart docker
+docker login harbor.edusim.lucas-festung.dynv6.net   # your personal account, not admin
 ```
 
-If `/etc/docker/daemon.json` already has content, merge the `insecure-registries` key in rather
-than overwriting the file. Docker Desktop: Settings -> Docker Engine, edit the JSON there, Apply
-& Restart.
+Setup steps, then a normal `docker build`/`push`.
 
-**2. Create the project.** Pushing doesn't auto-create it:
+**1. Create the project.** Pushing doesn't auto-create it:
 
 ```bash
 curl -u admin:<harbor-admin-password> -X POST \
@@ -49,7 +61,7 @@ curl -u admin:<harbor-admin-password> -X POST \
   -d '{"project_name": "homelab-brain", "public": false}'
 ```
 
-**3. Get a personal account.** Push with your own Harbor user, not the `admin` account -
+**2. Get a personal account.** Push with your own Harbor user, not the `admin` account -
 `admin` is for cluster administration (creating projects, rotating secrets), not day-to-day
 pushing. There's no self-service signup by design - ask whoever administers Harbor (currently:
 ask me) to create an account and add it as a project member. Done as `admin` via:
@@ -86,12 +98,12 @@ pointer alongside the immutable SHA tag:
 cd src/HomelabBrain
 SHA=$(git rev-parse --short HEAD)
 docker build -f HomelabBrain.Api/Dockerfile \
-  -t <worker-node-ip>:30002/homelab-brain/api:$SHA \
-  -t <worker-node-ip>:30002/homelab-brain/api:latest \
+  -t harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:$SHA \
+  -t harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:latest \
   .
-docker login <worker-node-ip>:30002  # your personal account, not admin
-docker push <worker-node-ip>:30002/homelab-brain/api:$SHA
-docker push <worker-node-ip>:30002/homelab-brain/api:latest
+docker login harbor.edusim.lucas-festung.dynv6.net  # your personal account, not admin
+docker push harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:$SHA
+docker push harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:latest
 ```
 
 Build context must be `src/HomelabBrain/` (not `HomelabBrain.Api/`) - the Dockerfile `COPY`s

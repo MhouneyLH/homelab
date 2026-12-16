@@ -21,9 +21,12 @@ Not set up yet - worth doing if the manual step gets old.
 
 See [`src/k8s/apps/infrastructure/edusim-gateway/README.md`](./src/k8s/apps/infrastructure/edusim-gateway/README.md).
 
-- Harbor `externalURL` -> `https://harbor.edusim.lucas-festung.dynv6.net`, so `docker login` works
-  through the gateway. Needs the LAN pushes and the kubelet pulls (homelab-brain, Talos registry
-  config) moved to that hostname first.
+- Harbor's `externalURL` is `https://harbor.edusim.lucas-festung.dynv6.net`, so the nodes can no longer
+  pull through the plain-HTTP NodePort. Still to do: `tofu apply` in `src/talos` (host entry
+  `harbor.edusim...` -> gateway, replaces the http mirror), then patch the homelab-brain image to
+  `harbor.edusim.lucas-festung.dynv6.net/homelab-brain/api:<tag>` (homelab-brain README) and check that
+  `kubectl -n services rollout restart deploy/homelab-brain` pulls. Until then the running pod keeps its
+  cached image, but a new pull of homelab-brain fails.
 
 ## n8n follow-ups
 
