@@ -143,6 +143,38 @@ at all until the old keypair is restored too - see the key-backup note in the ma
 Secrets Management section. Without a matching key, Harbor's `core`/`jobservice`/`registry` pods
 will `CrashLoopBackOff` on missing secret volume mounts, same as before this existed.
 
+### Generated internal secrets (pinned)
+
+The chart also generates internal secrets on every render: the core secret, the CSRF key, the
+jobservice secret, the registry HTTP secret, the token signing key/certificate (`genCA`) and the
+htpasswd line of the internal registry user (random bcrypt salt). Helm keeps them stable with
+`lookup`, which ArgoCD cannot run, so every refresh rendered new values: the Secrets went
+OutOfSync and selfHeal replaced `harbor-core`, `harbor-jobservice` and `harbor-registry` about
+once a day. They are pinned in three more SealedSecrets, referenced in `values.yml`:
+
+| SealedSecret | Keys | Used by |
+| ------------ | ---- | ------- |
+| `harbor-internal-secrets` | `secret`, `CSRF_KEY`, `JOBSERVICE_SECRET`, `REGISTRY_HTTP_SECRET` | core, jobservice, registry (service-to-service auth, CSRF tokens, upload state) |
+| `harbor-token-service` | `tls.key`, `tls.crt` | core signs registry tokens, registry verifies them (self-signed, RSA 4096, valid until 2036) |
+| `harbor-registry-credentials` | `REGISTRY_PASSWD`, `REGISTRY_HTPASSWD` | internal user `harbor_registry_user` (core/jobservice -> registry) |
+
+None of them encrypts data at rest (that is `secretKey`), so rotating one only needs the three
+pods to restart together, which ArgoCD does when the SealedSecret changes. Re-seal from the live
+Secret without printing it, e.g. for a new token certificate:
+
+```bash
+openssl req -x509 -newkey rsa:4096 -nodes -days 3650 -subj "/CN=harbor-token-ca" \
+  -keyout k8.pem -out tls.crt && openssl rsa -traditional -in k8.pem -out tls.key
+kubectl create secret generic harbor-token-service -n platform \
+  --from-file=tls.key --from-file=tls.crt --dry-run=client -o yaml \
+  | kubeseal --controller-name=sealed-secrets --controller-namespace=sealed-secrets \
+      --format yaml > sealed-secrets/harbor-token-service-sealed.yml
+shred -u k8.pem tls.key tls.crt
+```
+
+Keep the `argocd.argoproj.io/sync-wave: "-1"` annotation when re-sealing (add it under
+`metadata.annotations`): the Secrets must exist before the pods start.
+
 ## What Was Broken (first setup)
 
 Three separate issues, found and fixed in this order - useful if a fresh cluster hits the same

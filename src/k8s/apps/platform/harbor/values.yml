@@ -24,6 +24,27 @@ existingSecretSecretKey: harbor-secret-key
 existingSecretAdminPassword: harbor-admin-password
 existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
 
+# Values the chart would otherwise generate on every render (randAlphaNum, genCA, htpasswd with a
+# random salt). ArgoCD cannot run Helm `lookup`, so each refresh rendered new ones: the Secrets went
+# OutOfSync and selfHeal replaced core, jobservice and registry about once a day. Pinned in
+# SealedSecrets (sealed-secrets/, README.md "Secrets"); the first three were copied from the live
+# Secrets, so nothing that talks to Harbor sees a change.
+core:
+  existingSecret: harbor-internal-secrets # key `secret`
+  existingXsrfSecret: harbor-internal-secrets
+  existingXsrfSecretKey: CSRF_KEY
+  # Token signing key and certificate (tls.key, tls.crt), self-signed, valid until 2036.
+  secretName: harbor-token-service
+jobservice:
+  existingSecret: harbor-internal-secrets
+  existingSecretKey: JOBSERVICE_SECRET
+registry:
+  existingSecret: harbor-internal-secrets
+  existingSecretKey: REGISTRY_HTTP_SECRET
+  credentials:
+    # REGISTRY_PASSWD, REGISTRY_HTPASSWD: the internal user harbor_registry_user (core -> registry)
+    existingSecret: harbor-registry-credentials
+
 persistence:
   persistentVolumeClaim:
     registry:
