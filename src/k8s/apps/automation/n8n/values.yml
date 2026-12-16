@@ -15,6 +15,10 @@ strategy:
   type: Recreate
 
 main:
+  # The editor is served to EduSim on https://n8n.edusim.lucas-festung.dynv6.net (edusim-gateway, Let's Encrypt;
+  # NetBird only). n8n builds links, OAuth callbacks and the editor's own URLs from this.
+  editorBaseUrl: "https://n8n.edusim.lucas-festung.dynv6.net/"
+
   # /home/node/.n8n (SQLite database, config, nodes) on a local-path PVC on hl-worker-01 (claim n8n-main-persistence).
   # Before this the directory lived on the container overlay, and every pod replacement wiped all data.
   # local-path creates the volume directory with mode 0777, so the node user (uid 1000) can write it.
@@ -37,14 +41,24 @@ main:
     - n8n-security-feed
     - n8n-security-breaches
 
+# Base URL of webhook nodes (shown in the editor, registered with services that call back). All active workflows
+# use schedule triggers or the cluster-internal webhook (Harbor scan), so nothing re-registers with a third party.
+webhook:
+  url: "https://n8n.edusim.lucas-festung.dynv6.net/"
+
 extraEnvVars:
-  N8N_SECURE_COOKIE: "false"
+  # n8n is reached through edusim-gateway (TLS terminated there, one proxy hop that sets X-Forwarded-*).
+  # N8N_PROTOCOL only shapes URLs: n8n serves TLS itself only with N8N_SSL_KEY/N8N_SSL_CERT, so it keeps listening on
+  # plain HTTP 5678 for the gateway and the NodePort.
+  N8N_HOST: "n8n.edusim.lucas-festung.dynv6.net"
+  N8N_PROTOCOL: "https"
+  N8N_PROXY_HOPS: "1"
+  # The session cookie is Secure: log in on https://n8n.edusim.lucas-festung.dynv6.net (NetBird). A browser on the
+  # plain-HTTP LAN NodePort 30712 no longer keeps the session; webhooks and the API (API key) work there as before.
+  N8N_SECURE_COOKIE: "true"
 
   # Expose the REST API so workflows can be imported via curl/CI
   N8N_PUBLIC_API_DISABLED: "false"
-
-  # Set this to however n8n is reachable externally (Traefik hostname or NodePort URL)
-  # WEBHOOK_URL: "https://n8n.your-domain.com/"
 
   # n8n 2.x blocks $env in expressions and Code nodes by default; the workflows read their config from $env.
   # Note: every n8n user (including Members) can then read all env vars of the pod.

@@ -2,7 +2,17 @@
 
 n8n runs from the [community-charts n8n chart](https://community-charts.github.io/helm-charts)
 (ArgoCD Application [n8n](../../../argocd-apps/n8n.yml), values in [values.yml](./values.yml)),
-pinned to `hl-worker-01`, reachable on NodePort `30712`. Database: SQLite.
+pinned to `hl-worker-01`. Database: SQLite.
+
+## Access
+
+- **Editor:** `https://n8n.edusim.lucas-festung.dynv6.net` through
+  [edusim-gateway](../../infrastructure/edusim-gateway/README.md) (NetBird only, Let's Encrypt).
+  `N8N_EDITOR_BASE_URL`, `WEBHOOK_URL`, `N8N_HOST`, `N8N_PROTOCOL=https` point there,
+  `N8N_PROXY_HOPS=1` trusts the gateway's `X-Forwarded-*`. The session cookie is `Secure`
+  (`N8N_SECURE_COOKIE=true`), so the browser login works only on that https URL.
+- **LAN NodePort `30712`** (plain HTTP): webhooks and the public API (API key) as before; a browser
+  login there does not keep its session any more.
 
 ## Data
 
