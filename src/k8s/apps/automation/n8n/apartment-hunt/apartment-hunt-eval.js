@@ -1,0 +1,813 @@
+// Logic of the n8n workflow "Apartment hunt Linz" (../workflows/apartment-hunt-linz.json): fetch rental listings of
+// the non-profit housing providers (Genossenschaften) and the private portals, keep the ones that fit, score them and
+// post the new ones once a day to Discord. Pure functions, no n8n API, so they are tested with node
+// (tests/apartment-hunt-eval.test.mjs). build.mjs pastes this file and the CONFIG into the Code nodes.
+//
+// Flow:
+//   Build requests -> Fetch sources (HTTP Request, one item per request, never throws)
+//   -> Geocode requests (addresses without coordinates, cached) -> Fetch geocodes (Nominatim, 1 request/s)
+//   -> Evaluate (parse, filter, score, pack Discord messages) -> Discord post -> Commit posted (mark as seen)
+// Evaluate never marks listings as seen; Commit does, only for messages Discord accepted, so a failed post is
+// retried by the next run and nothing is posted twice.
+
+const LIMITS = { embeds: 10, total: 5800, content: 2000, title: 256, description: 1000, field: 1000, fields: 25 };
+const DAY_MS = 24 * 3600 * 1000;
+const COLORS = { top: 0x2e7d32, good: 0x7cb342, ok: 0xf9a825, weak: 0x9e9e9e, info: 0x455a64, warn: 0xe65100 };
+
+// ---- small helpers ----
+
+const clip = (text, max) => {
+  const t = String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim();
+  return t.length > max ? t.slice(0, max - 3).trimEnd() + '...' : t;
+};
+const isHttpUrl = (u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u);
+const absUrl = (u, base) => {
+  if (!u || typeof u !== 'string') return null;
+  try {
+    return new URL(u.trim(), base).toString();
+  } catch {
+    return null;
+  }
+};
+const decodeEntities = (s) => String(s === undefined || s === null ? '' : s)
+  .replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+  .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'")
+  .replace(/&euro;/g, '€').replace(/&sup2;/g, '²').replace(/&auml;/g, 'ä').replace(/&ouml;/g, 'ö').replace(/&uuml;/g, 'ü')
+  .replace(/&Auml;/g, 'Ä').replace(/&Ouml;/g, 'Ö').replace(/&Uuml;/g, 'Ü').replace(/&szlig;/g, 'ß').replace(/&amp;/g, '&');
+const stripTags = (html) => decodeEntities(String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  .replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '))
+  .replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+
+// "1.234,56", "1,234.56", "780", "780,-", "€ 780.50" -> number; null when there is none
+function parseNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value === undefined || value === null) return null;
+  const m = String(value).replace(/\s/g, '').match(/-?\d[\d.,']*/);
+  if (!m) return null;
+  let s = m[0].replace(/'/g, '').replace(/[.,]$/, '');
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
+  if (lastComma > -1 && lastDot > -1) {
+    s = lastComma > lastDot ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  } else if (lastComma > -1) {
+    s = /,\d{3}$/.test(s) && s.split(',').length > 2 ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (lastDot > -1 && /\.\d{3}$/.test(s) && !/^\d{1,3}\.\d{3}\.\d+$/.test(s)) {
+    // "1.234" is a thousands separator in German texts; "12.5" stays a decimal
+    s = s.replace(/\./g, '');
+  }
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+// distance in km between two {lat, lon}
+function haversineKm(a, b) {
+  const rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+const fold = (s) => String(s || '').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue')
+  .replace(/ß/g, 'ss').replace(/str\.(?=\s|\d|$)/g, 'strasse').replace(/\s+/g, ' ').trim();
+
+// ---- feature detection from free text ----
+
+const OUTDOOR_PATTERNS = [
+  ['Loggia', /loggia/i], ['Balkon', /balkon/i], ['Terrasse', /terrass/i], ['Garten', /(eigen|privat)\w*\s*garten|garten(anteil|nutzung)|mietergarten/i],
+];
+const NO_OUTDOOR = /(kein|ohne)\w*\s+(balkon|loggia|terrasse|freifl)/i;
+
+function detectFeatures(text) {
+  const t = String(text || '');
+  const outdoorKinds = NO_OUTDOOR.test(t) ? [] : OUTDOOR_PATTERNS.filter(([, re]) => re.test(t)).map(([k]) => k);
+  return {
+    outdoorKinds,
+    lift: /(personen)?(lift|aufzug)\b(?!\s*:\s*nein)/i.test(t) && !/(kein|ohne)\s+(lift|aufzug)/i.test(t),
+    modern: /(erstbezug|neubau|neuwertig|generalsaniert|kernsaniert|saniert|renoviert|niedrigenergie|passivhaus|fu(ss|ß)bodenheizung|fernwärme)/i.test(t),
+    mietkauf: /miet\s*-?\s*kauf|kaufoption|eigentumsoption/i.test(t),
+    temporary: /befristet/i.test(t) && !/unbefristet/i.test(t),
+    commission: /provisionsfrei|keine\s+provision/i.test(t) ? false : /provision/i.test(t) ? true : null,
+  };
+}
+
+// "Pfarrplatz 11", "Hittmairstraße 5a", "Obere Donaulände 7", "Leonfeldner Str. 12" in a title or text
+const STREET_RE = /\b((?:(?:Obere|Untere|Linke|Rechte|Neue|Alte|Kleine|Große)\s+)?[A-ZÄÖÜ][a-zäöüß\-]+(?:straße|strasse|str\.|gasse|platz|weg|ring|lände|allee|zeile|promenade|graben|hof|berg|kai|steig)|[A-ZÄÖÜ][a-zäöüß]+er\s+(?:Straße|Str\.))\s+(\d{1,3}[a-z]?)\b/;
+
+// Linz districts to postcodes, for sources that give "Linz-Ebelsberg" instead of a postcode
+const DISTRICT_PLZ = [
+  [/ebelsberg|pichling|kleinm(ü|ue)nchen|solar\s*city|auwiesen/i, '4030'],
+  [/urfahr|magdalena|dornach|auhof|p(ö|oe)stlingberg|auberg|katzbach|elmberg|pleschinger/i, '4040'],
+];
+// advertiser names of non-profit housing providers on the portals
+const NON_PROFIT = /gemeinn(ü|ue)tzig|genossenschaft|\b(GWG|WAG|WSG|LAWOG|BRW|EBS|GIWOG)\b|neue heimat|lebensr(ä|ae)ume|baureform|wohnungsanlagen|(ö|oe)\.?\s*wohnbau|familie.*wohn|heimst(ä|ae)tte|siedlungsgenossenschaft/i;
+const NOT_A_FLAT = /(stellpl|parkpl|garagenpl|tiefgaragen-?stell|b(ü|ue)ro\b|gesch(ä|ae)ft|lager|werkstatt|lokal\b)/i;
+
+// ---- normalized listing ----
+// Every parser returns objects of this shape (missing values null). Prices are EUR per month, area in m².
+function listing(fields) {
+  const l = {
+    source: null, id: null, title: null, url: null, provider: null, kind: null, // kind: 'gemeinnuetzig' | 'privat'
+    street: null, plz: null, city: null, district: null, lat: null, lon: null,
+    areaM2: null, rooms: null, rentTotal: null, rentNet: null, operatingCosts: null, rentWarm: null, rentEstimated: false,
+    ownFunds: null, deposit: null, commission: null, outdoorKinds: null, lift: null, modern: null, mietkauf: null,
+    temporary: null, floor: null, availableFrom: null, image: null, published: null, text: '',
+    indexOnly: false, // the source lists only address and link (no price, no size): kept, shown with '?'
+    ...fields,
+  };
+  const feats = detectFeatures([l.title, l.text].join(' '));
+  if (!Array.isArray(l.outdoorKinds) || l.outdoorKinds.length === 0) l.outdoorKinds = feats.outdoorKinds.length ? feats.outdoorKinds : l.outdoorKinds;
+  for (const k of ['lift', 'modern', 'mietkauf', 'temporary', 'commission']) {
+    if (l[k] === null || l[k] === undefined) l[k] = feats[k];
+  }
+  if (!l.kind && NON_PROFIT.test(l.provider || '')) l.kind = 'gemeinnuetzig';
+  if (l.rentTotal === null && l.rentNet !== null && l.operatingCosts !== null) l.rentTotal = l.rentNet + l.operatingCosts;
+  if (!l.street) {
+    const m = [l.title, l.text].join(' ').match(STREET_RE);
+    if (m) { l.street = `${m[1]} ${m[2]}`; l.streetFromText = true; }
+  }
+  if (typeof l.plz === 'string') l.plz = l.plz.replace(/\D/g, '').slice(0, 4) || null;
+  if (l.plz === null) {
+    const m = [l.street, l.title, l.district, l.text].join(' ').match(/\b(40[2-4]0)\b/);
+    if (m) l.plz = m[1];
+  }
+  if (l.plz === null) {
+    const d = DISTRICT_PLZ.find(([re]) => re.test([l.city, l.district, l.title].join(' ')));
+    if (d) l.plz = d[1];
+  }
+  l.notAFlat = NOT_A_FLAT.test(l.title || '') && !/wohnung|zimmer/i.test(l.title || '');
+  if (l.lat !== null) l.lat = parseNumber(l.lat);
+  if (l.lon !== null) l.lon = parseNumber(l.lon);
+  if (!(l.lat > 47 && l.lat < 49.5 && l.lon > 12 && l.lon < 16)) { l.lat = null; l.lon = null; }
+  return l;
+}
+
+// ---- source parsers ----
+// Each gets (body: string, request, ctx) and returns an array of listing(). They throw when the page no longer has the
+// expected shape, so a changed site is reported in the digest instead of silently returning nothing.
+
+function expect(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+const PARSERS = {};
+
+// willhaben: Next.js page, listings in <script id="__NEXT_DATA__">. PRICE is the Gesamtmiete incl. USt (no heating).
+PARSERS.willhaben = (html) => {
+  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+  expect(m, 'no __NEXT_DATA__');
+  const sr = JSON.parse(m[1]).props.pageProps.searchResult;
+  expect(sr && sr.advertSummaryList && Array.isArray(sr.advertSummaryList.advertSummary), 'no searchResult.advertSummaryList');
+  return sr.advertSummaryList.advertSummary.filter((a) => a.adTypeId !== 16).map((a) => { // 16: new-build project, "ab" price only
+    const at = {};
+    for (const x of (a.attributes && a.attributes.attribute) || []) at[x.name] = x.values || [];
+    const g = (k) => (at[k] || [])[0];
+    const [lat, lon] = String(g('COORDINATES') || '').split(',');
+    return listing({
+      id: String(a.id), title: decodeEntities(g('HEADING')),
+      url: g('SEO_URL') ? 'https://www.willhaben.at/iad/' + String(g('SEO_URL')).replace(/^\//, '') : null,
+      kind: g('ISPRIVATE') === '1' ? 'privat' : null,
+      plz: g('POSTCODE') || null, city: g('LOCATION') || null, lat: lat || null, lon: lon || null,
+      areaM2: parseNumber(g('ESTATE_SIZE/LIVING_AREA') || g('ESTATE_SIZE')), rooms: parseNumber(g('NUMBER_OF_ROOMS')),
+      rentTotal: parseNumber(g('PRICE')), outdoorKinds: (at.FREE_AREA_TYPE_NAME || []).map((k) => (/dachterr/i.test(k) ? 'Terrasse' : k)),
+      floor: g('FLOOR') || null, image: g('MMO') || null, published: g('PUBLISHED_String') || null,
+      text: [g('BODY_DYN'), g('PROPERTY_TYPE')].filter(Boolean).join(' '),
+    });
+  });
+};
+
+// ImmoScout24: internal GraphQL API (POST JSON). primaryPrice is the Gesamtbelastung incl. heating.
+const IMMOSCOUT_BADGES = { BALCONY: 'Balkon', LOGGIA: 'Loggia', TERRACE: 'Terrasse', GARDEN: 'Garten' };
+PARSERS.immoscout = (body) => {
+  const d = JSON.parse(body);
+  expect(!d.errors, 'GraphQL error: ' + JSON.stringify(d.errors || '').slice(0, 100));
+  const hits = d && d.data && d.data.findPropertiesByParams && d.data.findPropertiesByParams.hits;
+  expect(Array.isArray(hits), 'no data.findPropertiesByParams.hits');
+  return hits.filter((h) => !(h.meta && h.meta.hasChildren)).map((h) => { // hasChildren: project parent, not one flat
+    const badges = (h.typedBadges || []).map((b) => b && b.details && b.details.value).filter(Boolean);
+    const addr = String(h.addressString || '');
+    const street = addr.includes(',') ? addr.split(',')[0].trim() : null;
+    const loc = h.location || {};
+    const fuzzy = loc.type === 'CIRCLE' && loc.radius > 150; // hidden address: the point is only roughly right
+    return listing({
+      id: String(h.exposeId), title: h.headline || null, url: (h.links && h.links.absoluteURL) || `https://www.immobilienscout24.at/expose/${h.exposeId}`,
+      provider: (h.realtorContact && h.realtorContact.company) || null,
+      kind: h.isPrivate ? 'privat' : badges.includes('COOPERATIVE_HOUSING') || badges.includes('SOCIAL_HOUSING') || h.isSocialHousing ? 'gemeinnuetzig' : null,
+      street, plz: (addr.match(/\b(\d{4})\b/) || [])[1] || null, city: (addr.match(/\d{4}\s+(.+)$/) || [])[1] || null,
+      lat: loc.lat !== undefined ? loc.lat : null, lon: loc.lon !== undefined ? loc.lon : null, locationFuzzy: fuzzy,
+      areaM2: parseNumber(h.primaryArea), rooms: parseNumber(h.numberOfRooms), rentWarm: parseNumber(h.primaryPrice),
+      outdoorKinds: badges.map((b) => IMMOSCOUT_BADGES[b]).filter(Boolean),
+      temporary: badges.includes('TEMPORARY_RESIDENCE') || null,
+      image: (h.primaryPictureImageProps && h.primaryPictureImageProps.src) || null, published: h.dateCreated || null,
+    });
+  });
+};
+
+// derStandard Immobilien: Next.js App Router, listings inside the RSC flight data (self.__next_f.push([1, "..."])).
+// costs.main is incl. heating; TOTAL_RENT.gross is the Gesamtmiete. Image URLs need the signed form from the HTML.
+const DERSTANDARD_AMENITIES = { BALCONY: 'Balkon', LOGGIA: 'Loggia', TERRACE: 'Terrasse', GARDEN: 'Garten' };
+PARSERS.derstandard = (html) => {
+  let flight = '';
+  let pos = 0;
+  const OPEN = 'self.__next_f.push(';
+  const CLOSE = ')</script>';
+  while ((pos = html.indexOf(OPEN, pos)) !== -1) {
+    const start = pos + OPEN.length;
+    const end = html.indexOf(CLOSE, start);
+    if (end === -1) break;
+    try {
+      const arr = JSON.parse(html.slice(start, end));
+      if (arr[0] === 1 && typeof arr[1] === 'string') flight += arr[1];
+    } catch {
+      // not a flight chunk
+    }
+    pos = end;
+  }
+  let block = null;
+  const walk = (o, depth) => {
+    if (block || !o || typeof o !== 'object' || depth > 60) return;
+    if (o.properties && Array.isArray(o.properties.entries)) { block = o.properties; return; }
+    for (const v of Array.isArray(o) ? o : Object.values(o)) walk(v, depth + 1);
+  };
+  for (const line of flight.split('\n')) {
+    if (!line.includes('"entries"')) continue;
+    try { walk(JSON.parse(line.slice(line.indexOf(':') + 1)), 0); } catch { /* other row */ }
+  }
+  expect(block, 'no properties.entries in the flight data');
+  const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '';
+  expect(/linz/i.test(title), 'search did not resolve to Linz (title: ' + clip(title, 60) + ')');
+  return block.entries.map((e) => {
+    const p = e.property || {};
+    const area = {};
+    const cost = {};
+    for (const d of (p.areas && p.areas.details) || []) area[d.kind] = d.value;
+    for (const d of (p.costs && p.costs.details) || []) cost[d.kind] = d;
+    const main = p.areas && p.areas.main;
+    const amen = p.amenities || [];
+    const imgPath = e.media && e.media.images && e.media.images[0] && e.media.images[0].path;
+    let image = null;
+    if (imgPath) {
+      // several signed variants per image (avif, webp, jpg, sizes); take the 335x223 jpg
+      const prefix = 'https://i.prod.mp-dst.onyx60.com/plain/' + imgPath + '/~/';
+      for (let k = html.indexOf(prefix); k !== -1 && !image; k = html.indexOf(prefix, k + 1)) {
+        const s = html.slice(k, k + 800).match(/^[^" ,\\]+?format:jpg\/background:ffffff\/rs:fill:335:223:1/);
+        if (s) image = s[0];
+      }
+    }
+    const loc = p.location || {};
+    const outdoor = amen.map((a) => DERSTANDARD_AMENITIES[a]).filter(Boolean);
+    if (area.BALCONY_COUNT > 0 && !outdoor.includes('Balkon')) outdoor.push('Balkon');
+    if (area.LOGGIA_COUNT > 0 && !outdoor.includes('Loggia')) outdoor.push('Loggia');
+    if (area.TERRACE_COUNT > 0 && !outdoor.includes('Terrasse')) outdoor.push('Terrasse');
+    const deposit = cost.DEPOSIT ? (typeof cost.DEPOSIT.net === 'number' ? cost.DEPOSIT.net : parseNumber(cost.DEPOSIT.text)) : null;
+    const total = cost.TOTAL_RENT && typeof cost.TOTAL_RENT.gross === 'number' ? cost.TOTAL_RENT.gross : null;
+    return listing({
+      id: String(e.id), title: e.title || null, url: `https://immobilien.derstandard.at/detail/${e.id}`,
+      provider: (e.advertiser && e.advertiser.company && e.advertiser.company.name) || null,
+      street: loc.street && /\d/.test(loc.street) ? loc.street : null, district: loc.street && !/\d/.test(loc.street) ? loc.street : null,
+      plz: loc.zipCode || null, city: loc.city || null,
+      areaM2: parseNumber(area.LIVING_SPACE !== undefined ? area.LIVING_SPACE : main && main.value), rooms: parseNumber(area.ROOM_COUNT),
+      rentTotal: total, rentWarm: total === null && p.costs && p.costs.main ? parseNumber(p.costs.main.value) : null,
+      rentNet: cost.SUM_OF_RENT && typeof cost.SUM_OF_RENT.net === 'number' ? cost.SUM_OF_RENT.net : null,
+      operatingCosts: cost.OPERATING_COSTS && typeof cost.OPERATING_COSTS.net === 'number' ? cost.OPERATING_COSTS.net : null,
+      deposit, commission: amen.includes('NO_COMMISSION_FEE') ? false : cost.REALTOR_COMMISSION ? !/abgeber|provisionsfrei|keine/i.test(cost.REALTOR_COMMISSION.text || '') : null,
+      outdoorKinds: outdoor, lift: amen.includes('ELEVATOR') || null,
+      temporary: e.availability && e.availability.shortTermInYears ? true : null,
+      availableFrom: (e.availability && e.availability.availabilityText) || null,
+      image, published: (e.metaData && e.metaData.publishedAt) || null,
+    });
+  });
+};
+
+// ---- non-profit providers (Genossenschaften); verified with curl on 2026-12-19 ----
+
+const m1 = (text, re) => { const m = String(text).match(re); return m ? m[1] : null; };
+const plzOf = (text) => m1(text, /\b(4\d{3})\b/);
+
+// GWG Linz (city-owned): WordPress WP-ImmoMakler list, one page. Price is the Gesamtmiete without energy costs.
+PARSERS.gwg = (html) => {
+  expect(/property filterergebnis|Keine Immobilien/i.test(html), 'no GWG result list');
+  const cards = html.match(/<article class="[^"]*property filterergebnis[\s\S]*?<\/article>/g) || [];
+  return cards.map((c) => {
+    const address = stripTags(m1(c, /<\/h3>\s*<div[^>]*>([\s\S]*?)<\/div>/) || '');
+    const title = stripTags(m1(c, /<h3[^>]*>([\s\S]*?)<\/h3>/) || '');
+    // rooms, floor and availability are commented out in the card, but still in the HTML
+    return listing({
+      id: m1(c, /name="in_cart" value="([^"]+)"/) || m1(c, /href="([^"]+)"/), title, provider: 'GWG', kind: 'gemeinnuetzig',
+      url: m1(c, /<a href="(https:\/\/www\.gwg-linz\.at\/immobilien\/[^"]+)"/),
+      street: address.split(',')[0].replace(/\s+\d+\/\d+$/, '').trim() || null, plz: plzOf(address), city: m1(address, /\d{4}\s+([^,]+)/),
+      lat: m1(c, /data-lat="([\d.]+)"/), lon: m1(c, /data-lon="([\d.]+)"/),
+      areaM2: parseNumber(m1(c, /Wohnfl(?:ä|&auml;)che:\s*([\d.,]+)/)), rooms: parseNumber(m1(c, /Zimmer:\s*(\d+)/)),
+      rentTotal: parseNumber(m1(c, /Gesamtmiete:?\s*(?:€|&euro;)?\s*([\d.,]+)/)),
+      floor: m1(c, /Stockwerk:\s*(\d+)/), availableFrom: m1(c, /verfügbar:\s*([^<]+?)\s*<\/span>/),
+      lift: /ohne lift/i.test(title) ? false : null, mietkauf: /mietkauf|kaufoption/i.test(title) || null,
+      image: m1(c, /<img[^>]+src="([^"]+)"/), text: title,
+    });
+  });
+};
+
+// WAG (and EBS, same system): TYPO3 list of Justimmo objects, all on one page. The card price includes heating and
+// hot water, so it is treated like a rent incl. heating.
+PARSERS.wag = (html) => {
+  expect(/Immobilien entsprechend|immobiliensuche/i.test(html), 'no WAG result list');
+  const re = /<a href="\s*(https:\/\/[^"\s]+\/immobiliensuche\/detail\/(\d+))\s*" class="card[^"]*">([\s\S]*?)<\/a>/g;
+  const out = [];
+  for (const [, url, id, c] of html.matchAll(re)) {
+    const tags = [...c.matchAll(/<span class="badge">([^<]+)/g)].map((x) => x[1].trim());
+    if (tags.length && !tags.includes('Wohnung')) continue; // parking, shops
+    const title = stripTags(m1(c, /card-title">([\s\S]*?)<\/h3>/) || '');
+    const foot = stripTags(m1(c, /card-footer">\s*<p class="text-sm">([\s\S]*?)<\/p>/) || '');
+    const srcset = m1(c, /data-srcset="\s*([^"\s]+)/);
+    out.push(listing({
+      id, url, title, provider: 'WAG', kind: 'gemeinnuetzig', plz: plzOf(foot), city: m1(foot, /\d{4}\s+([^,]+)/),
+      rooms: parseNumber(m1(foot, /(\d+(?:,\d)?)\s*Zimmer/)), areaM2: parseNumber(m1(c, /Fläche<\/span>\s*<br>\s*<strong>(?:ca\.\s*)?([\d.,]+)/)),
+      rentWarm: parseNumber(m1(c, /Miete<\/span>\s*<br>\s*<strong>€\s*([\d.,]+)/)), image: srcset,
+      mietkauf: /kaufoption|mietkauf/i.test(title) || null, temporary: /mitarbeiterwohnung|möbliert/i.test(title) || null, text: title,
+    }));
+  }
+  return out;
+};
+
+// Neue Heimat OÖ: objects as inline JS (arTrans["key"] = "value"; ... arObjekte.push(arTrans);). monatlich is without
+// heating; eigenmittel is the one-off Finanzierungsbeitrag.
+PARSERS.neueheimat = (html) => {
+  const blocks = html.split('var arTrans = new Array();').slice(1);
+  expect(blocks.length > 0 || /arObjekte/.test(html), 'no arTrans objects');
+  return blocks.map((b) => {
+    const o = {};
+    for (const [, k, v] of b.split('arObjekte.push')[0].matchAll(/arTrans\["(\w+)"\]\s*=\s*"?([\s\S]*?)"?;\s*$/gm)) o[k] = decodeEntities(v);
+    return listing({
+      id: String(o.uid), title: `${o.adresse || ''}, ${o.plz || ''} ${o.ort || ''}`.trim(), provider: 'Neue Heimat OÖ', kind: 'gemeinnuetzig',
+      url: o.url ? absUrl(o.url, 'https://www.neue-heimat-ooe.at/') : null,
+      street: o.adresse ? o.adresse.replace(/\/\s*\d+\s*$/, '').trim() : null, plz: o.plz || null, city: o.ort || null,
+      areaM2: parseNumber(o.mm2nw), rooms: parseNumber(o.topzim), rentTotal: parseNumber(o.monatlich), ownFunds: parseNumber(o.eigenmittel),
+      image: o.desktop ? absUrl(o.desktop, 'https://www.neue-heimat-ooe.at/') : null,
+    });
+  });
+};
+
+// WSG: WordPress list, 16 cards a page (art[]=miete). The card title is "Ort, Straße"; the price includes BK.
+// Known site bug: area "7.776 m²" means 77.76.
+PARSERS.wsg = (html) => {
+  expect(/wsg-listing-card|keine/i.test(html), 'no WSG result list');
+  const cards = html.match(/<article class="wsg-listing-card">[\s\S]*?<\/article>/g) || [];
+  return cards.map((c) => {
+    const url = m1(c, /card__title"><a href="([^"]+)"/);
+    const title = stripTags(m1(c, /card__title"><a[^>]*>([\s\S]*?)<\/a>/) || '');
+    const facts = [...(m1(c, /card__facts">([\s\S]*?)<\/p>/) || '').matchAll(/<span>([\s\S]*?)<\/span>/g)].map((x) => decodeEntities(x[1]));
+    let area = parseNumber((facts.find((f) => /m²/.test(f)) || '').replace(/\s/g, ''));
+    if (area > 500) area = area / 100;
+    const [place, street] = title.split(/,\s*/);
+    return listing({
+      id: url ? url.replace(/\/$/, '').split('/').pop() : null, url, title, provider: 'WSG', kind: 'gemeinnuetzig',
+      street: street || null, city: place || null, district: place || null,
+      rooms: parseNumber(facts.find((f) => /\bZ\b/.test(f))), areaM2: area, rentTotal: parseNumber(m1(c, /card__price"><b>([\d.,]+)/)),
+      image: m1(c, /wsg-listing-card__slide" src="([^"]+)"/), text: m1(c, /<span class="wsg-tag">([^<]+)/) || '',
+    });
+  }).filter((l) => /^linz\b/i.test(l.city || '')); // "Altenberg bei Linz" is not Linz
+};
+
+// LAWOG and Familie: same CMS, all free flats as GeoJSON points (pointData=[...]) with "Straße Nr-Top, PLZ Ort".
+// Only an index: no price or size, so they are posted as "Details auf der Website".
+function parsePointData(html, base, provider) {
+  const start = html.indexOf('pointData=');
+  expect(start !== -1, 'no pointData');
+  let depth = 0;
+  let end = -1;
+  const from = html.indexOf('[', start);
+  for (let i = from; i < html.length; i++) {
+    if (html[i] === '[') depth++;
+    else if (html[i] === ']' && --depth === 0) { end = i + 1; break; }
+  }
+  expect(end > from, 'pointData not closed');
+  return JSON.parse(html.slice(from, end)).map((f) => {
+    const name = decodeEntities((f.properties && f.properties.name) || '');
+    const [street, place] = name.split(/,\s*/);
+    const c = (f.geometry && f.geometry.coordinates) || [];
+    return listing({
+      id: String(f.properties.id), title: name, provider, kind: 'gemeinnuetzig', url: `${base}/de/wohnungen/immobilie--${f.properties.id}/`,
+      street: street ? street.replace(/-\d+$/, '') : null, plz: plzOf(place || ''), city: m1(place || '', /\d{4}\s+(.+)$/),
+      lat: c[1], lon: c[0], indexOnly: true,
+    });
+  });
+}
+PARSERS.lawog = (html) => parsePointData(html, 'https://www.lawog.at', 'LAWOG');
+PARSERS.familie = (html) => parsePointData(html, 'https://www.familie-linz.at', 'Familie');
+
+// Baureform-Wohnstätte: WordPress REST index of rentals in Linz (property_city=171, property_action_category=59).
+// Only title and link; parking is dropped by its category.
+PARSERS.brw = (body) => {
+  const d = JSON.parse(body);
+  expect(Array.isArray(d), 'BRW answer is not a list');
+  return d.filter((p) => !(p.class_list || []).some((c) => /property_category-(parkplatz|garage|tiefgarage|geschaeft|buero|lager)/.test(c)))
+    .map((p) => listing({
+      id: String(p.id), title: decodeEntities((p.title && p.title.rendered) || ''), url: p.link || null, provider: 'BRW', kind: 'gemeinnuetzig',
+      city: 'Linz', district: ((p.class_list || []).find((c) => c.startsWith('property_area-')) || '').replace('property_area-', '') || null,
+      indexOnly: true, published: p.modified || null,
+    }));
+};
+
+// ---- geocoding (Nominatim) ----
+
+const addressKey = (l) => fold([l.street, l.plz, l.city || 'Linz'].filter(Boolean).join(', '));
+const needsGeocode = (l) => l.lat === null && l.street && /\d/.test(l.street);
+
+function geocodeRequests(listings, cfg, cache) {
+  if (!cfg.geocode.enabled) return [];
+  const seen = new Set();
+  const out = [];
+  for (const l of listings) {
+    if (!needsGeocode(l)) continue;
+    const key = addressKey(l);
+    if (seen.has(key) || (cache && cache[key])) continue;
+    seen.add(key);
+    const q = [l.street, [l.plz, l.city || 'Linz'].filter(Boolean).join(' '), 'Austria'].join(', ');
+    out.push({
+      source: 'geocode', key, label: 'geocode',
+      url: `${cfg.geocode.url}?format=jsonv2&limit=1&countrycodes=at&q=${encodeURIComponent(q)}`,
+      headers: { 'User-Agent': cfg.userAgent, Accept: 'application/json' },
+    });
+    if (out.length >= cfg.geocode.maxPerRun) break;
+  }
+  return out;
+}
+
+function applyGeocodes(listings, geoRequests, geoResponses, cache, now) {
+  geoRequests.forEach((r, i) => {
+    const res = geoResponses[i];
+    if (!res || res.statusCode !== 200) return;
+    try {
+      const d = JSON.parse(res.body);
+      if (Array.isArray(d)) {
+        cache[r.key] = d[0] ? { lat: Number(d[0].lat), lon: Number(d[0].lon), at: now.getTime() } : { none: true, at: now.getTime() };
+      }
+    } catch {
+      // a broken answer is retried by the next run
+    }
+  });
+  for (const l of listings) {
+    if (l.lat !== null) continue;
+    const hit = cache[addressKey(l)];
+    if (hit && !hit.none) { l.lat = hit.lat; l.lon = hit.lon; l.geocoded = true; }
+  }
+}
+
+function pruneGeocache(cache, now, cfg) {
+  const max = cfg.geocode.cacheDays * DAY_MS;
+  for (const [k, v] of Object.entries(cache)) if (!v || now.getTime() - (v.at || 0) > max) delete cache[k];
+}
+
+// ---- location ----
+
+function zoneOf(l, cfg) {
+  if (l.lat === null) {
+    const text = fold([l.district, l.street, l.title].join(' '));
+    const z = cfg.zones.find((zone) => (zone.keywords || []).some((k) => text.includes(fold(k))));
+    return z ? { name: z.name, inside: true, km: null, byKeyword: true } : null;
+  }
+  let best = null;
+  for (const z of cfg.zones) {
+    if (z.maxLon !== undefined && l.lon > z.maxLon + 0.002) continue;
+    const km = haversineKm(l, z);
+    const edge = Math.max(0, km - z.radiusKm);
+    // overlapping circles (Innenstadt / Alt-Urfahr): the nearest centre wins
+    if (!best || edge < best.edge || (edge === 0 && best.edge === 0 && km < best.km)) best = { name: z.name, inside: km <= z.radiusKm, km, edge };
+  }
+  return best;
+}
+
+function onMainStreet(l, cfg) {
+  const s = fold(l.street);
+  if (!s) return null;
+  return cfg.mainStreets.find((m) => s.startsWith(fold(m)) || s.includes(' ' + fold(m))) || null;
+}
+
+// ---- filter and score ----
+
+// Why a listing is dropped; null when it is kept.
+function rejectReason(l, cfg) {
+  const f = cfg.filter;
+  if (l.notAFlat) return 'not a flat';
+  if (l.plz && !f.postcodes.includes(l.plz)) return 'postcode ' + l.plz;
+  if (!l.plz && l.city && !/linz/i.test(l.city)) return 'city ' + l.city;
+  // non-profit flats are rare: one without size or price is kept and posted with "?" instead of dropped
+  const lenient = l.kind === 'gemeinnuetzig' && (l.indexOnly || l.areaM2 === null);
+  if (l.areaM2 === null && !lenient) return 'no area';
+  if (l.areaM2 !== null && (l.areaM2 < f.minArea || l.areaM2 > f.maxArea)) return 'area ' + l.areaM2;
+  if (l.rooms !== null && l.rooms < f.minRooms) return 'rooms ' + l.rooms;
+  const price = l.rentTotal !== null ? l.rentTotal : l.rentNet;
+  if (price === null) return lenient ? null : 'no price';
+  if (price > f.maxRent) return 'rent ' + price;
+  if (price < f.minRent) return 'rent too low (probably not a monthly rent): ' + price;
+  if (l.ownFunds !== null && l.ownFunds > f.maxOwnFunds) return 'own funds ' + l.ownFunds;
+  if (f.excludeMietkauf && l.mietkauf) return 'Mietkauf';
+  if (f.excludeTemporary && l.temporary) return 'befristet';
+  return null;
+}
+
+function scoreOf(l, cfg) {
+  const s = cfg.score;
+  const parts = [];
+  const add = (points, why) => { if (points) parts.push([Math.round(points), why]); };
+  const price = l.rentTotal !== null ? l.rentTotal : l.rentNet;
+  const lin = (x, good, bad) => Math.max(0, Math.min(1, (bad - x) / (bad - good)));
+
+  if (price !== null) add(s.price * lin(price, cfg.filter.targetRent, cfg.filter.maxRent), 'price');
+  if (l.areaM2 && price !== null) add(s.pricePerM2 * lin(price / l.areaM2, s.goodPricePerM2, s.badPricePerM2), '€/m²');
+  const zone = l.zone;
+  if (zone && zone.inside) add(s.zone, 'zone ' + zone.name);
+  else if (zone && zone.edge !== undefined && zone.edge <= s.zoneNearKm) add(s.zone / 2, 'near ' + zone.name);
+  if (l.outdoorKinds && l.outdoorKinds.length) add(s.outdoor, l.outdoorKinds.join('/'));
+  if (l.rooms !== null && l.rooms >= 2) add(s.rooms, 'rooms');
+  if (l.modern) add(s.modern, 'modern');
+  if (l.lift) add(s.lift, 'lift');
+  if (l.hbfKm !== null && l.hbfKm !== undefined && l.hbfKm <= s.hbfNearKm) add(s.hbf, 'near Hbf');
+  if (l.kind === 'gemeinnuetzig') add(s.nonProfit, 'non-profit');
+  if (l.mainStreet) add(-s.mainStreetPenalty, 'main street');
+  if (l.commission) add(-s.commissionPenalty, 'Provision');
+  if (l.temporary) add(-s.temporaryPenalty, 'befristet');
+  const total = Math.max(0, Math.min(100, parts.reduce((a, [p]) => a + p, 0)));
+  return { score: total, parts };
+}
+
+function enrich(l, cfg) {
+  l.zone = zoneOf(l, cfg);
+  l.hbfKm = l.lat !== null ? haversineKm(l, cfg.hbf) : null;
+  l.mainStreet = onMainStreet(l, cfg);
+  const { score, parts } = scoreOf(l, cfg);
+  l.score = score;
+  l.scoreParts = parts;
+  return l;
+}
+
+// keys a listing is known by: per source id, and a fingerprint to spot the same flat on two portals
+const keyOf = (l) => `${l.source}:${l.id}`;
+// Portals differ in street (willhaben hides it) and price (some incl. heating), so the fingerprint is postcode + exact
+// area + rooms. A round area (50 m²) is too common for that: then the exact Gesamtmiete must match too.
+// willhaben rounds the area, but its PRICE is the exact Gesamtmiete, like derStandard's TOTAL_RENT: a rent with cents
+// is a second fingerprint.
+function fingerprintsOf(l) {
+  const out = [];
+  if (l.areaM2) {
+    const base = `fp:${l.plz || ''}:${l.areaM2.toFixed(2)}`; // rooms differ between portals (2 vs 2.5)
+    if (!Number.isInteger(l.areaM2)) out.push(base);
+    else if (l.rentTotal !== null && !l.rentEstimated) out.push(`${base}:${l.rentTotal.toFixed(2)}`);
+  }
+  if (l.rentTotal !== null && !l.rentEstimated && !Number.isInteger(l.rentTotal)) out.push(`fpr:${l.plz || ''}:${l.rentTotal.toFixed(2)}`);
+  return out;
+}
+
+function pruneSeen(seen, now, cfg) {
+  const max = cfg.retentionDays * DAY_MS;
+  for (const [k, t] of Object.entries(seen)) if (now.getTime() - t > max) delete seen[k];
+  const keys = Object.keys(seen);
+  if (keys.length > cfg.maxSeen) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - cfg.maxSeen).forEach((k) => delete seen[k]);
+}
+
+// ---- requests ----
+
+function buildRequests(cfg) {
+  const out = [];
+  for (const src of cfg.sources) {
+    if (src.enabled === false) continue;
+    for (const url of [].concat(src.url)) {
+      out.push({
+        source: src.id, label: src.label, url, method: src.method || 'GET',
+        headers: { 'User-Agent': src.userAgent || cfg.browserUserAgent, 'Accept-Language': 'de-AT,de;q=0.9', Accept: src.accept || 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', ...(src.headers || {}) },
+        body: src.body, bodyContentType: src.bodyContentType,
+      });
+    }
+  }
+  return out;
+}
+
+// parse every response, group warnings and per-source stats
+function collect(requests, responses, cfg) {
+  const listings = [];
+  const sources = {};
+  const warnings = [];
+  requests.forEach((r, i) => {
+    const res = responses[i] || {};
+    const st = sources[r.source] || (sources[r.source] = { label: r.label, ok: 0, failed: 0, found: 0, error: null });
+    const status = res.statusCode;
+    // only 200: a bot challenge answers 202 with an empty page (derStandard's AWS WAF does that to non-browsers)
+    if (res.error || status !== 200) {
+      st.failed++;
+      const waf = res.headers && (res.headers['x-amzn-waf-action'] || res.headers['cf-mitigated']);
+      st.error = res.error ? clip(res.error.message || res.error, 120) : `HTTP ${status}${waf ? ' (bot challenge)' : ''}`;
+      warnings.push(`${r.label}: ${st.error}`);
+      return;
+    }
+    try {
+      const parsed = PARSERS[r.source](String(res.body || ''), r, { cfg });
+      st.ok++;
+      st.found += parsed.length;
+      for (const l of parsed) {
+        if (!l.id) continue;
+        // only the rent incl. heating is known (ImmoScout, part of derStandard): estimate the Gesamtmiete without it
+        if (l.rentTotal === null && l.rentWarm !== null) {
+          l.rentTotal = Math.round(l.rentWarm - (l.areaM2 || 0) * cfg.filter.heatingPerM2);
+          l.rentEstimated = true;
+        }
+        l.source = r.source;
+        l.sourceLabel = r.label;
+        listings.push(l);
+      }
+    } catch (e) {
+      st.failed++;
+      st.error = clip('parse: ' + e.message, 120);
+      warnings.push(`${r.label}: ${st.error}`);
+    }
+  });
+  // the same listing on two result pages of one source
+  const unique = new Map();
+  for (const l of listings) if (!unique.has(keyOf(l))) unique.set(keyOf(l), l);
+  return { listings: [...unique.values()], sources, warnings };
+}
+
+// ---- Discord ----
+
+const eur = (n) => (n === null || n === undefined ? '?' : '€ ' + Math.round(n).toLocaleString('de-AT'));
+const yesNo = (v) => (v === true ? 'ja' : v === false ? 'nein' : '?');
+
+function embedOf(l, cfg) {
+  const price = l.rentTotal !== null ? l.rentTotal : l.rentNet;
+  const perM2 = price && l.areaM2 ? (price / l.areaM2).toFixed(2).replace('.', ',') : '?';
+  const where = l.zone && l.zone.inside ? l.zone.name : ({ 4020: 'Linz', 4030: 'Linz-Süd', 4040: 'Urfahr' }[l.plz] || 'Linz');
+  const title = price === null && !l.areaM2 ? clip(`${l.provider || l.sourceLabel}: ${l.title || 'neue Wohnung'}`, LIMITS.title) : clip(`${l.rentEstimated ? '≈ ' : ''}${eur(price)} · ${l.areaM2 ? Math.round(l.areaM2) : '?'} m² · ${l.rooms !== null ? l.rooms + ' Zi' : '? Zi'} · ${where}`, LIMITS.title);
+  const priceLine = l.rentEstimated
+    ? `≈ ${eur(l.rentTotal)} gesamt (geschätzt aus ${eur(l.rentWarm)} inkl. Heizung)`
+    : l.rentTotal !== null
+      ? `${eur(l.rentTotal)} gesamt${l.rentNet !== null ? ` (netto ${eur(l.rentNet)}${l.operatingCosts !== null ? ` + BK ${eur(l.operatingCosts)}` : ''})` : ''}`
+      : l.rentNet !== null ? `${eur(l.rentNet)} netto, BK unbekannt` : 'unbekannt: Details auf der Website';
+  const once = [l.ownFunds !== null ? `Eigenmittel ${eur(l.ownFunds)}` : null, l.deposit !== null ? `Kaution ${eur(l.deposit)}` : null,
+    l.commission === true ? 'Provision' : l.commission === false ? 'provisionsfrei' : null].filter(Boolean).join(' · ') || '?';
+  const loc = [
+    l.zone ? (l.zone.inside ? `in ${l.zone.name}` : l.zone.km !== null && l.zone.km !== undefined ? `${l.zone.edge.toFixed(1).replace('.', ',')} km außerhalb ${l.zone.name}` : '') : 'Zone ?',
+    l.hbfKm !== null ? `Hbf ${l.hbfKm.toFixed(1).replace('.', ',')} km (~${Math.max(1, Math.round(l.hbfKm * 12))} min zu Fuß)` : null,
+    l.mainStreet ? `⚠ ${l.mainStreet} (Hauptstraße)` : null,
+  ].filter(Boolean).join(' · ');
+  const flags = [l.mietkauf ? 'Mietkauf' : null, l.temporary ? 'befristet' : null, l.modern ? 'modern/saniert' : null,
+    l.lift ? 'Lift' : null, l.floor !== null ? `Stock: ${l.floor}` : null, l.availableFrom ? `frei ab ${l.availableFrom}` : null].filter(Boolean).join(' · ');
+  const fields = [
+    { name: 'Miete', value: clip(price === null ? priceLine : `${priceLine} · ${perM2} €/m²`, LIMITS.field), inline: false },
+    { name: 'Einmalig', value: clip(once, LIMITS.field), inline: true },
+    { name: 'Freifläche', value: clip(l.outdoorKinds && l.outdoorKinds.length ? l.outdoorKinds.join(', ') : 'keine erwähnt', LIMITS.field), inline: true },
+    { name: 'Lage', value: clip(loc || '?', LIMITS.field), inline: false },
+  ];
+  if (flags) fields.push({ name: 'Details', value: clip(flags, LIMITS.field), inline: false });
+  const color = l.score >= 70 ? COLORS.top : l.score >= 55 ? COLORS.good : l.score >= 40 ? COLORS.ok : COLORS.weak;
+  const e = {
+    title,
+    description: [clip(l.title, 200), clip([l.street, [l.plz, l.city || 'Linz'].filter(Boolean).join(' ')].filter(Boolean).join(', '), 100)].filter(Boolean).join('\n'),
+    color, fields,
+    footer: { text: clip(`Score ${l.score}/100 · ${l.sourceLabel || l.source}${l.alsoOn ? ' (auch ' + l.alsoOn.join(', ') + ')' : ''}${l.provider && l.provider !== l.sourceLabel ? ' · ' + l.provider : ''}`, 200) },
+  };
+  if (isHttpUrl(l.url)) e.url = l.url;
+  if (isHttpUrl(l.image)) e.thumbnail = { url: l.image };
+  return e;
+}
+
+function embedSize(e) {
+  return [e.title, e.description, e.footer && e.footer.text, ...(e.fields || []).flatMap((f) => [f.name, f.value])]
+    .reduce((a, s) => a + (s ? String(s).length : 0), 0);
+}
+
+function validatePayload(p) {
+  const problems = [];
+  if (p.content && p.content.length > LIMITS.content) problems.push('content too long');
+  if ((p.embeds || []).length > LIMITS.embeds) problems.push('too many embeds');
+  if ((p.embeds || []).reduce((a, e) => a + embedSize(e), 0) > 6000) problems.push('embeds over 6000 characters');
+  for (const e of p.embeds || []) {
+    if (e.title && e.title.length > LIMITS.title) problems.push('title too long');
+    if (e.description && e.description.length > 4096) problems.push('description too long');
+    if ((e.fields || []).length > LIMITS.fields) problems.push('too many fields');
+    for (const f of e.fields || []) if (!f.name || !f.value || f.value.length > 1024 || f.name.length > 256) problems.push('bad field ' + f.name);
+    if (e.url && !isHttpUrl(e.url)) problems.push('bad url');
+  }
+  return problems;
+}
+
+// pack embeds into messages (max 10 embeds and ~5800 characters each); keys tell Commit what a message carried
+function packMessages(entries) {
+  const messages = [];
+  let cur = null;
+  for (const { embed, keys } of entries) {
+    const size = embedSize(embed);
+    if (!cur || cur.payload.embeds.length >= LIMITS.embeds || cur.size + size > LIMITS.total) {
+      cur = { payload: { embeds: [], allowed_mentions: { parse: [] } }, keys: [], size: 0 };
+      messages.push(cur);
+    }
+    cur.payload.embeds.push(embed);
+    cur.keys.push(...keys);
+    cur.size += size;
+  }
+  return messages.map(({ payload, keys }) => ({ payload, keys }));
+}
+
+function headerEmbed(stats, sources, cfg, now) {
+  const day = now.toLocaleDateString('de-AT', { timeZone: cfg.timezone, day: '2-digit', month: '2-digit', year: 'numeric' });
+  const srcLines = Object.values(sources).map((s) => `${s.failed && !s.ok ? '❌' : s.failed ? '⚠️' : '✅'} ${s.label}: ${s.found}${s.error ? ' (' + s.error + ')' : ''}`);
+  const desc = stats.fresh > 0
+    ? `${stats.fresh} neue passende Wohnung${stats.fresh === 1 ? '' : 'en'}${stats.shown < stats.fresh ? ` (die besten ${stats.shown} hier, Rest morgen)` : ''}.`
+    : 'Keine neuen passenden Wohnungen heute.';
+  return {
+    title: `Wohnungs-Digest Linz, ${day}`,
+    description: clip(`${desc}\nGescannt: ${stats.scanned} · passend: ${stats.matching} (schon gemeldet: ${stats.alreadySeen})\nFilter: ${cfg.filter.minArea}-${cfg.filter.maxArea} m², ab ${cfg.filter.minRooms} Zi, bis ${eur(cfg.filter.maxRent)} gesamt, Eigenmittel bis ${eur(cfg.filter.maxOwnFunds)}`, LIMITS.description),
+    color: Object.values(sources).some((s) => s.failed && !s.ok) ? COLORS.warn : COLORS.info,
+    fields: [{ name: 'Quellen', value: clip(srcLines.join('\n') || 'keine', LIMITS.field), inline: false }],
+  };
+}
+
+// ---- evaluate and commit ----
+
+function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticData, now) {
+  staticData.seen = staticData.seen || {};
+  staticData.geocache = staticData.geocache || {};
+  const { listings, sources, warnings } = collect(requests, responses, cfg);
+  applyGeocodes(listings, geoRequests, geoResponses, staticData.geocache, now);
+
+  const rejected = {};
+  const matching = [];
+  for (const l of listings) {
+    const why = rejectReason(l, cfg);
+    if (why) { rejected[why.split(' ')[0]] = (rejected[why.split(' ')[0]] || 0) + 1; continue; }
+    matching.push(enrich(l, cfg));
+  }
+  matching.sort((a, b) => b.score - a.score);
+
+  // The same flat from two sources becomes one entry with all its keys. The listing shown is the one with the exact
+  // rent (not estimated from the rent incl. heating), then the one with a street, then the best score.
+  const groups = [];
+  const byKey = new Map();
+  for (const l of matching) {
+    const keys = [keyOf(l), ...fingerprintsOf(l)];
+    const g = keys.map((k) => byKey.get(k)).find(Boolean) || (groups.push({ ls: [], keys: new Set() }), groups[groups.length - 1]);
+    g.ls.push(l);
+    for (const k of keys) { g.keys.add(k); byKey.set(k, g); }
+  }
+  // willhaben rounds the area, ImmoScout24 has only the rent incl. heating: same postcode, area within 1 m², closer
+  // than 350 m (ImmoScout24 blurs hidden addresses by up to ~300 m) and rents within 12 % are taken as the same flat
+  const near = (a, b) => a.source !== b.source && a.plz === b.plz && a.areaM2 && b.areaM2 && Math.abs(a.areaM2 - b.areaM2) <= 1
+    && a.lat !== null && b.lat !== null && haversineKm(a, b) <= 0.35
+    && a.rentTotal !== null && b.rentTotal !== null && Math.abs(a.rentTotal - b.rentTotal) <= 0.12 * Math.max(a.rentTotal, b.rentTotal);
+  for (let i = groups.length - 1; i > 0; i--) {
+    const j = groups.findIndex((g, k) => k < i && g.ls.some((a) => groups[i].ls.some((b) => near(a, b))));
+    if (j === -1) continue;
+    groups[j].ls.push(...groups[i].ls);
+    for (const k of groups[i].keys) groups[j].keys.add(k);
+    groups.splice(i, 1);
+  }
+  const better = (a, b) => (a.rentEstimated !== b.rentEstimated ? (a.rentEstimated ? b : a)
+    : !!a.street !== !!b.street ? (a.street ? a : b) : a.score >= b.score ? a : b);
+  const fresh = [];
+  let alreadySeen = 0;
+  for (const g of groups) {
+    const keys = [...g.keys];
+    if (keys.some((k) => staticData.seen[k])) { alreadySeen++; continue; }
+    const l = g.ls.reduce(better);
+    const others = [...new Set(g.ls.map((x) => x.sourceLabel || x.source))].filter((x) => x !== (l.sourceLabel || l.source));
+    if (others.length) l.alsoOn = others;
+    if (l.score < cfg.minScore) continue;
+    fresh.push({ l, keys });
+  }
+  fresh.sort((a, b) => b.l.score - a.l.score);
+  const shown = fresh.slice(0, cfg.maxPerDigest);
+  const stats = { scanned: listings.length, matching: groups.length, alreadySeen, fresh: fresh.length, shown: shown.length, rejected, failed: Object.values(sources).filter((s) => s.failed && !s.ok).length };
+
+  const entries = shown.map(({ l, keys }) => ({ embed: embedOf(l, cfg), keys }));
+  const messages = packMessages([{ embed: headerEmbed(stats, sources, cfg, now), keys: [] }, ...entries]);
+  if (stats.fresh === 0 && !cfg.postWhenEmpty) messages.length = 0;
+  for (const m of messages) {
+    const problems = validatePayload(m.payload);
+    if (problems.length) throw new Error('payload violates Discord limits: ' + problems.join('; '));
+  }
+  return { items: messages.map((json) => ({ json })), warnings, stats };
+}
+
+function commit(messages, results, staticData, now, cfg) {
+  staticData.seen = staticData.seen || {};
+  let sent = 0;
+  let failed = 0;
+  messages.forEach((m, i) => {
+    const r = results[i];
+    if (r && r.statusCode >= 200 && r.statusCode < 300) {
+      sent++;
+      for (const k of m.keys || []) staticData.seen[k] = now.getTime();
+    } else {
+      failed++;
+    }
+  });
+  pruneSeen(staticData.seen, now, cfg);
+  if (staticData.geocache) pruneGeocache(staticData.geocache, now, cfg);
+  return { sent, failed };
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = {
+    parseNumber, haversineKm, detectFeatures, listing, stripTags, decodeEntities, absUrl, PARSERS,
+    buildRequests, collect, geocodeRequests, applyGeocodes, zoneOf, onMainStreet, rejectReason, scoreOf, enrich,
+    evaluate, commit, embedOf, packMessages, validatePayload, fingerprintsOf, STREET_RE, LIMITS,
+  };
+}

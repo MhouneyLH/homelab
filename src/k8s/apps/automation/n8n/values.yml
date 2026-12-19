@@ -34,12 +34,13 @@ main:
 
   # Secrets injected as env vars (envFrom). The chart has no extraEnvVarsSecret key, so that never worked.
   # n8n-owner: applied by hand with scripts/apply-n8n-secrets.sh (must exist, or the pod will not start)
-  # n8n-hetzner-alert, n8n-security-feed, n8n-security-breaches: SealedSecrets in sealed-secrets/, synced by ArgoCD
+  # n8n-hetzner-alert, n8n-security-feed, n8n-security-breaches, n8n-apartment-hunt: SealedSecrets in sealed-secrets/, synced by ArgoCD
   extraSecretNamesForEnvFrom:
     - n8n-owner
     - n8n-hetzner-alert
     - n8n-security-feed
     - n8n-security-breaches
+    - n8n-apartment-hunt
 
 # Base URL of webhook nodes (shown in the editor, registered with services that call back). All active workflows
 # use schedule triggers or the cluster-internal webhook (Harbor scan), so nothing re-registers with a third party.
