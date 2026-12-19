@@ -1,0 +1,25 @@
+---
+# Apartment hunt Linz (workflows/apartment-hunt-linz.json), injected into n8n as env var
+# (main.extraSecretNamesForEnvFrom in ../values.yml):
+#   APARTMENT_HUNT_DISCORD_WEBHOOK_URL  Discord webhook of the apartment channel
+# Rotate (webhook.txt holds only the URL). Sealed offline against the controller's public cert, no cluster access needed:
+#   kubectl create secret generic n8n-apartment-hunt -n automation \
+#     --from-file=APARTMENT_HUNT_DISCORD_WEBHOOK_URL=<(tr -d '\r\n' < webhook.txt) --dry-run=client -o yaml \
+#     | kubeseal --cert homelab-lucas-sealed-secrets.pem --format yaml > sealed-secrets/n8n-apartment-hunt-sealed.yml
+#   (or with cluster access: --controller-name=sealed-secrets --controller-namespace=sealed-secrets instead of --cert)
+# then add this header and the sync-wave annotation again. A changed Secret does not restart n8n: kubectl -n automation rollout restart deploy/n8n
+# Wave -1: ArgoCD waits until the Secret is unsealed before it rolls the n8n Deployment (envFrom of a missing Secret blocks the pod).
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-apartment-hunt
+  namespace: automation
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    APARTMENT_HUNT_DISCORD_WEBHOOK_URL: AgAOPxYPAjnGQCwnIpZuZGqTIqqF9ZdqDASNvzBRHCGtZjcBQLYJUoPlBFTzUWVdJ+aQk7VT4WVn5wVP5STdGJYZuW5BPzKfLezpJjVn/jzBBS0I2ZCJpOPmVsGtCUpE+x0z2jn8jpaL4FiN0AxQaV5NudIGNQvd258nOAlNeC3ZfW7++DJLimJEOYApAGm+0U5/PurrozWH52R//WHTDUJGZdlIDHY3P5qPJp5YBClerEOdjkKr+ysiyPvEI9sQ8Yd9NMsGV0wb62NNpn0vDv9oFMJ7zjCX+7Pa5RfIliGIRiXBLonNLQ8RmQ96hXUxqRfMNi4+ABriBizlNNrzqriyWRnaywIxSmQD95Th2T/AHC4bU4ChGZuy0z7y4dYdmhn6xSVeS20Z5jq8nRHHRZEo8+Gcphx0xsg+niMEoP2pz3ypfjQtf8IzglsMtykunE46t7mKvhbQTNYH9zh/CoXqmk3fX+a7YMLEMOGqA7UtdvmlywYjyRKTwU9dHruvMRinukiMYAFS90GJ3l8mEtSLeBzsJ0gg+BW9I4u0oqIZmvKaGP/2+jPuADjsT8DnUrja2SaBRB91bPyRtky0ve7NGSdZHX+Mcyq5vDI/7aZkeGZXXvPcPcjxrHdIO+r1ldlH7m8z1vnAjesKlDj42uchWQlYWowwCx77oxInYhvAmn1pzfbVPt4hzgv9lsuYVlI0ethtJnjfLXVm/9XS2kOyIXy/ghA3jluNmXoxcLpKLFTyXZwfk7dXot/i8Q5cbItBxlby54ZccTum9YCFAaiABD9p5MFl6shXhyEfns1X0XvCfO6SKESi1VWVdP5l+MY7+USNjj09dEx1JiFfxkP59UO1PH08lHHl
+  template:
+    metadata:
+      name: n8n-apartment-hunt
+      namespace: automation

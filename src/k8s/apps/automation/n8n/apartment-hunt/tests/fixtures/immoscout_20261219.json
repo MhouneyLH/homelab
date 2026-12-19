@@ -1,0 +1,349 @@
+{
+ "data": {
+  "findPropertiesByParams": {
+   "hits": [
+    {
+     "displayType": "TOP",
+     "exposeId": "6a8d4a6c1395c713776830e4",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6a8d4a6c1395c713776830e4"
+     },
+     "addressString": "4020 Linz",
+     "primaryPrice": 899,
+     "primaryArea": 55.07,
+     "numberOfRooms": 2.5,
+     "headline": "1 MONAT MIETFREI! Moderne 2,5-Zimmer-Wohnung mit sonnigem Balkon in Linz zu vermieten!",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-11-23T08:55:24.375Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "BALCONY"
+       }
+      },
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "PARKING_GENERIC"
+       }
+      }
+     ],
+     "location": {
+      "type": "CIRCLE",
+      "lat": 48.30356824,
+      "lon": 14.31393463,
+      "radius": 262
+     },
+     "realtorContact": {
+      "company": "Next Immobilien GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/343.5x229/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0010J000023pvjC-1783586166-95fac0b128ac45e4bd690e467aca7138"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6b23d88e571fc79c42fabdd4",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6b23d88e571fc79c42fabdd4"
+     },
+     "addressString": "Wienerstraße 336, 4020 Linz",
+     "primaryPrice": 618.8,
+     "primaryArea": 59.7,
+     "numberOfRooms": 2,
+     "headline": "Gemütliche 2-Zimmer-Wohnung mit Parkplatz in Linz",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-17T12:41:50.427Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "NEW"
+       }
+      },
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "PARKING_GENERIC"
+       }
+      }
+     ],
+     "location": {
+      "type": "POINT",
+      "lat": 48.2619955,
+      "lon": 14.3189982
+     },
+     "realtorContact": {
+      "company": "WAG Wohnungsanlagen Gesellschaft m.b.H."
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0012000001E83jg-1797512942-dd7c1980f9d844e5bd1ba06268388984"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6b23d3de571fc79c42fab19f",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6b23d3de571fc79c42fab19f"
+     },
+     "addressString": "4020 Linz",
+     "primaryPrice": 873.25,
+     "primaryArea": 54.14,
+     "numberOfRooms": 2,
+     "headline": "Gemütliche 2 Zimmer Terrassen-Wohnung am Pfarrplatz 11, Top 4",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-17T12:21:51.158Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "NEW"
+       }
+      },
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "TERRACE"
+       }
+      }
+     ],
+     "location": {
+      "type": "CIRCLE",
+      "lat": 48.30545943,
+      "lon": 14.29055822,
+      "radius": 267
+     },
+     "realtorContact": {
+      "company": "IMMOcontract Immobilien Vermittlung GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0012000001E3r8t-1797506766-b440361ed54742f5a24310f564cf79d2"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6afadeb7d843c6e8a9b3c47d",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6afadeb7d843c6e8a9b3c47d"
+     },
+     "addressString": "4040 Linz",
+     "primaryPrice": 649.89,
+     "primaryArea": 53.8,
+     "numberOfRooms": 2,
+     "headline": "2- Zimmer Wohnung am schönen AUBERG",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-16T10:45:12.142Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [],
+     "location": {
+      "type": "CIRCLE",
+      "lat": 48.31658,
+      "lon": 14.2794,
+      "radius": 440
+     },
+     "realtorContact": {
+      "company": "Zeininger Immobilien GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0010J00001nroyA-1777969786-492c6c0e520d40df9e0390eca80154f5"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6aec772f77067a995b8cd3e9",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6aec772f77067a995b8cd3e9"
+     },
+     "addressString": "Salzburger Straße 29, 4030 Linz",
+     "primaryPrice": 714.03,
+     "primaryArea": 59.58,
+     "numberOfRooms": 2,
+     "headline": "La Lani",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-15T23:17:04.742Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "PARKING_GENERIC"
+       }
+      },
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "FURNISHED_PART"
+       }
+      }
+     ],
+     "location": {
+      "type": "POINT",
+      "lat": 48.2713093,
+      "lon": 14.3120338
+     },
+     "realtorContact": {
+      "company": "BOSS Immobilien GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0012000001E3rAs-1796119548-80c03747c95a4f7baa5c535b71579e86"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6a95895034b7785d47a33f44",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6a95895034b7785d47a33f44"
+     },
+     "addressString": "4020 Linz",
+     "primaryPrice": 749.44,
+     "primaryArea": 51,
+     "numberOfRooms": 2.5,
+     "headline": "2-Zimmer-Wohnung mit separater Küche in Innenstadtlage",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-13T12:11:51.545Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "FURNISHED_PART"
+       }
+      }
+     ],
+     "location": {
+      "type": "CIRCLE",
+      "lat": 48.29672823,
+      "lon": 14.29619218,
+      "radius": 266
+     },
+     "realtorContact": {
+      "company": "ABRA IC GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0015I00000QRSLh-1729008594-8de6fd38b640493888c28a24c5b48085"
+     }
+    },
+    {
+     "displayType": "REGULAR",
+     "exposeId": "6b0922b527efc072f37aa385",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6b0922b527efc072f37aa385"
+     },
+     "addressString": "Pillweinstraße 32, 4020 Linz",
+     "primaryPrice": 700.68,
+     "primaryArea": 46.29,
+     "numberOfRooms": 2,
+     "headline": "Tolle 2- Zimmer Wohnung mit Balkon",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-13T09:49:05.742Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": false
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "BALCONY"
+       }
+      }
+     ],
+     "location": {
+      "type": "POINT",
+      "lat": 48.2864,
+      "lon": 14.2986
+     },
+     "realtorContact": {
+      "company": "Zeininger Immobilien GmbH"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0010J00001nroyA-1792745187-0cabf0e6a1c74c79a043158250f3e6a0"
+     }
+    },
+    {
+     "displayType": "DEVELOPER_LIGHT",
+     "exposeId": "6ada502f1e4f236a64507213",
+     "links": {
+      "absoluteURL": "https://www.immobilienscout24.at/expose/6ada502f1e4f236a64507213"
+     },
+     "addressString": "Mozartstraße 12 - 14, 4020 Linz",
+     "primaryPrice": 999,
+     "primaryArea": 46.87,
+     "numberOfRooms": 2,
+     "headline": "Stylisches 2-Zimmer Design-Apartment mit Balkon in bester Citylage - TOP 409",
+     "isPrivate": false,
+     "isSocialHousing": false,
+     "dateCreated": "2026-12-11T19:04:35.617Z",
+     "meta": {
+      "transferType": "RENT",
+      "useType": "RESIDENTIAL",
+      "estateType": "APARTMENT",
+      "hasChildren": true
+     },
+     "typedBadges": [
+      {
+       "type": "REGULAR",
+       "details": {
+        "value": "DEVELOPER_LISTING_RESIDENTIAL"
+       }
+      }
+     ],
+     "location": {
+      "type": "POINT",
+      "lat": 48.3012,
+      "lon": 14.29241
+     },
+     "realtorContact": {
+      "company": "Projektas"
+     },
+     "primaryPictureImageProps": {
+      "src": "https://pictures.immobilienscout24.de/dims3/S3/quality/80/legacy_thumbnail/358x256/format/webp/https://s3-eu-west-1.amazonaws.com/prod.www.immobilienscout24.at/012.0012000001E83kF-1797588729-b9ec164212014bfdbee85d0ddf015259"
+     }
+    }
+   ]
+  }
+ }
+}

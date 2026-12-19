@@ -1,0 +1,107 @@
+[
+ {
+  "id": 33688,
+  "modified": "2026-11-25T10:32:32",
+  "link": "https://www.brw.at/properties/tiefgaragenstellplatz-in-linz/",
+  "title": {
+   "rendered": "Tiefgaragenstellplatz in Linz"
+  },
+  "class_list": [
+   "post-33688",
+   "estate_property",
+   "type-estate_property",
+   "status-publish",
+   "has-post-thumbnail",
+   "hentry",
+   "property_category-parkplatz",
+   "property_action_category-miete",
+   "property_city-linz",
+   "property_area-linz-stadt",
+   "property_features-ausstattung",
+   "property_features-garage"
+  ]
+ },
+ {
+  "id": 33205,
+  "modified": "2026-10-06T10:50:40",
+  "link": "https://www.brw.at/properties/2-raumwohnung-in-linz-zentrum-drouotstrasse/",
+  "title": {
+   "rendered": "2-Raumwohnung in Linz Zentrum &#8211; Drouotstraße 8"
+  },
+  "class_list": [
+   "post-33205",
+   "estate_property",
+   "type-estate_property",
+   "status-publish",
+   "has-post-thumbnail",
+   "hentry",
+   "property_category-dachgeschoss",
+   "property_action_category-miete",
+   "property_city-linz",
+   "property_features-dusche",
+   "property_features-fahrstuhl",
+   "property_features-fernwaerme-warmwasseraufbereitung",
+   "property_features-fliesen",
+   "property_features-keller",
+   "property_features-laminat",
+   "property_features-pvc"
+  ]
+ },
+ {
+  "id": 28265,
+  "modified": "2026-06-23T17:26:27",
+  "link": "https://www.brw.at/properties/3-raumwohnung-im-1-stock-mit-loggia-in-linz-ebelsberg/",
+  "title": {
+   "rendered": "3-Raumwohnung im 1. Stock mit Loggia in Linz/Ebelsberg"
+  },
+  "class_list": [
+   "post-28265",
+   "estate_property",
+   "type-estate_property",
+   "status-publish",
+   "has-post-thumbnail",
+   "hentry",
+   "property_category-wohnung",
+   "property_action_category-miete",
+   "property_city-linz",
+   "property_area-linz-ebelsberg",
+   "property_features-abstellraum",
+   "property_features-durchlauferhitzer",
+   "property_features-fliesen",
+   "property_features-garage",
+   "property_features-keller",
+   "property_features-loggia",
+   "property_features-parkett",
+   "property_status-neu"
+  ]
+ },
+ {
+  "id": 28192,
+  "modified": "2026-06-18T07:30:54",
+  "link": "https://www.brw.at/properties/schoene-3-raumwohnung-im-2-stock-ohne-lift-in-linz-ebelsberg/",
+  "title": {
+   "rendered": "Schöne 3-Raumwohnung im 2. Stock ohne Lift in Linz/Ebelsberg"
+  },
+  "class_list": [
+   "post-28192",
+   "estate_property",
+   "type-estate_property",
+   "status-publish",
+   "has-post-thumbnail",
+   "hentry",
+   "property_category-wohnung",
+   "property_action_category-miete",
+   "property_city-linz",
+   "property_area-linz-ebelsberg",
+   "property_features-abstellraum",
+   "property_features-badewanne",
+   "property_features-fernwaerme",
+   "property_features-fliesen",
+   "property_features-garage",
+   "property_features-keller",
+   "property_features-loggia",
+   "property_features-parkett",
+   "property_status-top"
+  ]
+ }
+]
