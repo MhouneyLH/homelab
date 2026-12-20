@@ -21,6 +21,11 @@ persistence:
   storageClassName: local-path
   size: 2Gi
 
+# the chart's chown step fails on every restart: it may not enter the private folders (png, csv, pdf) Grafana creates,
+# and the volume already belongs to Grafana's user 472
+initChownData:
+  enabled: false
+
 # avoid two pods using the same volume and SQLite database during a rollout
 deploymentStrategy:
   type: Recreate
