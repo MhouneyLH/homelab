@@ -72,6 +72,25 @@ scrapeConfigs:
 
 # Add our custom scrape config - OTelC as centralized hub
 extraScrapeConfigs: |
+  # Node exporter of every node, one target per node (instance = node name). The opentelemetry-collector job
+  # scrapes it through the Service, which reaches one random node per scrape, so the node is not known there.
+  # The EduSim production Prometheus federates this job over NetBird (feuersim-backend ADR 0021).
+  - job_name: 'talos-nodes'
+    scrape_interval: 30s
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [monitoring]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: prometheus-node-exporter
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        regex: "9100"
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: instance
+
   # PRIMARY: Scrape OpenTelemetry Collector (centralized metrics hub)
   - job_name: 'opentelemetry-collector'
     static_configs:
