@@ -58,7 +58,7 @@ const geoRequests = geoAll.filter((r) => r.source !== 'none');
 const geoAnswers = geoResponses.filter((_, i) => geoAll[i].source !== 'none');
 const { items, warnings, stats } = evaluate(requests, responses, geoRequests, geoAnswers, CONFIG, $getWorkflowStaticData('global'), new Date(), $execution.mode === 'test');
 for (const w of warnings) console.warn(w);
-console.log('scanned ' + stats.scanned + ', matching ' + stats.matching + ', new ' + stats.fresh + ', failed sources ' + stats.failed + ', rejected ' + JSON.stringify(stats.rejected) + ', messages ' + items.length + ', new per colour ' + JSON.stringify(stats.levels));
+console.log('scanned ' + stats.scanned + ', matching ' + stats.matching + ', new ' + stats.fresh + ', failed sources ' + stats.failed + ', rejected ' + JSON.stringify(stats.rejected) + ', messages ' + items.length + ', new per colour ' + JSON.stringify(stats.levels) + ', move-in ' + JSON.stringify(stats.moveIn));
 return items;
 `;
 

@@ -2,6 +2,7 @@ const CONFIG = {
   timezone: 'Europe/Vienna',
   schedule: { cron: '30 7 * * *' }, // one digest a day, 07:30
   postWhenEmpty: true, // also post the header (source status) when nothing new matched, so a broken run is noticed
+  topList: 5, // the best new flats, linked in the overview
   maxPerDigest: 25, // best new listings per digest; the rest stays unseen and comes the next day
   minScore: 0, // drop new listings scoring below this (0-100)
   retentionDays: 120, // seen listings are forgotten after this (a relisted flat is posted again)
@@ -23,6 +24,7 @@ const CONFIG = {
   filter: {
     postcodes: ['4020', '4040'], // 4020 Linz south of the Danube, 4040 Urfahr; add '4030' for Ebelsberg/Kleinmünchen/Pichling
     minArea: 45, maxArea: 65,
+    oneRoomMinArea: 48, // a flat with fewer rooms is fine from this size on ("about 50 m²")
     minRooms: 2, // listings without a room count are kept (scored lower)
     targetRent: 800, // full points up to this Gesamtmiete (net + Betriebskosten + USt, without heating/electricity)
     maxRent: 900, // hard limit; above is dropped
@@ -40,6 +42,13 @@ const CONFIG = {
     redFrom: 3, // this many missing criteria make a flat red
   },
 
+  // Wanted move-in month. Only marker and order: never a filter, never a missing criterion.
+  moveIn: {
+    target: '2027-10',
+    monthsBefore: 2, monthsAfter: 2, // August to December 2027 still counts as close
+    weight: 0.2, // share of "Gesamt" that only flats close to the target get
+  },
+
   // Points add up to at most 100.
   score: {
     price: 25, // Gesamtmiete <= targetRent: full, maxRent: 0
@@ -55,10 +64,13 @@ const CONFIG = {
   },
 
   // Wanted areas: circles around points (coordinates from OpenStreetMap / Nominatim, checked 2026-12-19).
-  // keywords match the address or district text when a listing has no coordinates.
+  // keywords match the address or district text when a listing has no coordinates, textPattern its description.
   hbf: { lat: 48.29047, lon: 14.29116 },
+  // willhaben puts every flat with a hidden address on one point per postcode (seen on 2026-12-20: 17 of 95 flats).
+  // That is no location: the flat then counts as "location unknown" unless the text names an area.
+  postcodePoints: [{ lat: 48.28815, lon: 14.29235 }, { lat: 48.32677, lon: 14.29102 }, { lat: 48.25, lon: 14.32567 }],
   zones: [
-    { name: 'Innenstadt', lat: 48.30576, lon: 14.28680, radiusKm: 0.8, keywords: ['Innere Stadt', 'Innenstadt', 'Altstadt', 'Hauptplatz', 'Linz-Zentrum'] },
+    { name: 'Innenstadt', lat: 48.30576, lon: 14.28680, radiusKm: 0.8, textPattern: 'innenstadt\\s?-?\\s?(wohnung|lage)', keywords: ['Innere Stadt', 'Innenstadt', 'Altstadt', 'Hauptplatz', 'Linz-Zentrum'] },
     { name: 'Landstraße West', lat: 48.29900, lon: 14.28620, radiusKm: 0.6, maxLon: 14.2920, keywords: ['Neustadtviertel', 'Römerberg', 'Volksgarten'] },
     { name: 'Froschberg', lat: 48.28945, lon: 14.27802, radiusKm: 1.0, keywords: ['Froschberg'] },
     { name: 'Ars Electronica / Alt-Urfahr', lat: 48.30989, lon: 14.28460, radiusKm: 0.8, keywords: ['Alt-Urfahr', 'Urfahr Zentrum', 'Ars Electronica'] },
@@ -96,7 +108,7 @@ const CONFIG = {
     // private portals
     {
       id: 'willhaben', label: 'willhaben',
-      url: 'https://www.willhaben.at/iad/immobilien/mietwohnungen/oberoesterreich/linz?rows=200&page=1&sort=1&PRICE_TO=900&ESTATE_SIZE/LIVING_AREA_FROM=45&ESTATE_SIZE/LIVING_AREA_TO=65&NO_OF_ROOMS_BUCKET=2X2&NO_OF_ROOMS_BUCKET=3X3&NO_OF_ROOMS_BUCKET=4X4&NO_OF_ROOMS_BUCKET=5X5',
+      url: 'https://www.willhaben.at/iad/immobilien/mietwohnungen/oberoesterreich/linz?rows=200&page=1&sort=1&PRICE_TO=900&ESTATE_SIZE/LIVING_AREA_FROM=45&ESTATE_SIZE/LIVING_AREA_TO=65&NO_OF_ROOMS_BUCKET=1X1&NO_OF_ROOMS_BUCKET=2X2&NO_OF_ROOMS_BUCKET=3X3&NO_OF_ROOMS_BUCKET=4X4&NO_OF_ROOMS_BUCKET=5X5',
     },
     {
       id: 'immoscout', label: 'ImmoScout24', method: 'POST', accept: 'application/json', bodyContentType: 'application/json',
@@ -105,7 +117,7 @@ const CONFIG = {
       body: JSON.stringify({
         operationName: 'findPropertiesByParams',
         query: 'query findPropertiesByParams($params: SearchParamsInput) { findPropertiesByParams(params: $params) { hits { displayType exposeId links { absoluteURL } addressString primaryPrice primaryArea numberOfRooms headline isPrivate isSocialHousing dateCreated meta typedBadges { ... on BadgeRegular { type details { value } } } location { ... on CircleLocation { type lat lon radius } ... on PointLocation { type lat lon } } realtorContact { company } ... on RegularListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } ... on TopListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } ... on DeveloperLightListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } ... on SmartPremiumListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } ... on DeveloperPremiumListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } ... on DeveloperTopListing { primaryPictureImageProps(aspectRatio: 1.4) { src } } } } }',
-        variables: { params: { countryCode: 'AT', estateType: 'APARTMENT', transferType: 'RENT', useType: 'RESIDENTIAL', region: '004001', primaryPriceTo: '1000', primaryAreaFrom: '45', primaryAreaTo: '65', numberOfRoomsFrom: '2', sort: '-dateCreated', from: '0', size: '100' } },
+        variables: { params: { countryCode: 'AT', estateType: 'APARTMENT', transferType: 'RENT', useType: 'RESIDENTIAL', region: '004001', primaryPriceTo: '1000', primaryAreaFrom: '45', primaryAreaTo: '65', numberOfRoomsFrom: '1', sort: '-dateCreated', from: '0', size: '100' } },
       }),
     },
     {
@@ -113,7 +125,7 @@ const CONFIG = {
       // x-amzn-waf-action: challenge), while curl got the page. Its flats are mostly on willhaben/ImmoScout24 too.
       // The parser stays tested; enable again if a run from n8n shows a 200.
       id: 'derstandard', label: 'derStandard', enabled: false,
-      url: 'https://immobilien.derstandard.at/suche/linz/mieten-wohnung?priceTo=1000&areaFrom=45&areaTo=75&roomCountFrom=2&sorting=latest',
+      url: 'https://immobilien.derstandard.at/suche/linz/mieten-wohnung?priceTo=1000&areaFrom=45&areaTo=75&roomCountFrom=1&sorting=latest',
     },
   ],
 };

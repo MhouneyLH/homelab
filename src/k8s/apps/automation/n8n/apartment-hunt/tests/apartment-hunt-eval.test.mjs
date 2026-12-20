@@ -33,6 +33,8 @@ const answers = (reqs, over = {}) => reqs.map((r) => {
 
 // Discord's answer to a post with ?wait=true: the message with its id
 const posted = (n) => ({ statusCode: 200, body: JSON.stringify({ id: String(1583826258662396014n + (BigInt(n) << 22n)) }) });
+// a field of any embed of a message
+const partOf = (payload, name) => fieldOf({ fields: payload.embeds.flatMap((e) => e.fields || []) }, name);
 const fieldOf = (embed, name) => (embed.fields.find((f) => f.name.startsWith(name)) || {}).value;
 
 test('parseNumber reads German and English number formats', () => {
@@ -192,7 +194,9 @@ test('filter: postcode, area, rooms, rent, own funds', () => {
   assert.equal(E.rejectReason(base, CONFIG), null);
   assert.match(E.rejectReason({ ...base, plz: '4030' }, CONFIG), /postcode/);
   assert.match(E.rejectReason({ ...base, areaM2: 70 }, CONFIG), /area/);
-  assert.match(E.rejectReason({ ...base, rooms: 1 }, CONFIG), /rooms/);
+  assert.match(E.rejectReason({ ...base, rooms: 1, areaM2: 47 }, CONFIG), /rooms/);
+  assert.match(E.rejectReason({ ...base, rooms: 1, areaM2: null, kind: 'gemeinnuetzig' }, CONFIG), /rooms/);
+  assert.equal(E.rejectReason({ ...base, rooms: 1, areaM2: CONFIG.filter.oneRoomMinArea }, CONFIG), null);
   assert.equal(E.rejectReason({ ...base, rooms: null }, CONFIG), null);
   assert.match(E.rejectReason({ ...base, rentTotal: 950 }, CONFIG), /rent/);
   assert.match(E.rejectReason({ ...base, ownFunds: 25000 }, CONFIG), /own funds/);
@@ -227,14 +231,14 @@ test('evaluate: one digest, deduped across portals, valid Discord payloads', () 
   assert.equal(out.stats.rejected.postcode, 31);
   assert.equal(out.stats.failed, 0);
   assert.equal(out.items.length, 1 + 19); // the overview, then one message per flat: a reaction belongs to one flat
-  assert.ok(out.items.every((i) => i.json.payload.embeds.length === 1));
+  assert.ok(out.items.slice(1).every((i) => i.json.payload.embeds.length === 1));
   assert.ok(!out.items[0].json.keys.length && out.items.slice(1).every((i) => i.json.keys.length));
   assert.deepEqual([out.items[0].json.payload.flags, out.items[1].json.payload.flags], [undefined, 4096]); // flats are silent
-  const embeds = out.items.flatMap((i) => i.json.payload.embeds);
+  const embeds = [out.items[0].json.payload.embeds[0], ...out.items.slice(1).flatMap((i) => i.json.payload.embeds)];
   assert.match(embeds[0].title, /^Wohnungs-Digest Linz, 19\.12\.2026$/);
-  assert.match(fieldOf(embeds[0], 'Quellen'), /✅ GWG: 4/);
+  assert.match(fieldOf(embeds[0], 'Quellen'), /✅ GWG: 4 · /);
   // GWG Hittmairstraße and the BRW index entry (no price) are in the digest
-  assert.ok(embeds.some((e) => /^€ 618 · 55 m² · 11,22 €\/m² · 2 Zi/.test(e.title) && /GWG/.test(e.footer.text)));
+  assert.ok(embeds.some((e) => /^2 Zi · 55 m² · € 618 · 11,22 €\/m²/.test(e.title) && /GWG/.test(e.footer.text)));
   assert.ok(embeds.some((e) => /^BRW: .*Drouotstraße 8/.test(e.title)));
   // Pfarrplatz 11 Top 4 is on derStandard and ImmoScout24: shown once, with the exact rent of derStandard
   const pfarr = embeds.filter((e) => /Pfarrplatz 11/.test(e.description || ''));
@@ -250,8 +254,8 @@ test('evaluate: one digest, deduped across portals, valid Discord payloads', () 
 });
 
 // meets every criterion: rent, €/m² (12.73), wanted area (Froschberg), size, rooms, modern
-const IDEAL = { plz: '4020', areaM2: 55, rooms: 2, rentTotal: 700, lat: 48.2895, lon: 14.2770, modern: true };
-const flat = (id, over = {}) => E.enrich(E.listing({ id, source: 'willhaben', ...IDEAL, ...over }), CONFIG);
+const IDEAL = { plz: '4020', areaM2: 55, rooms: 2, rentTotal: 700, lat: 48.2895, lon: 14.2770, modern: true, lift: true };
+const flat = (id, over = {}) => E.enrich(E.listing({ id, source: 'willhaben', ...IDEAL, ...over }), CONFIG, NOW);
 const FAR = { lat: 48.2620, lon: 14.3190 }; // outside every wanted area
 
 // runs evaluate on made-up listings of one source
@@ -278,7 +282,7 @@ test('colour: green needs every criterion, yellow 1-2 missing, red 3 or more', (
 
 test('colour: unknown is named, prevents green and never makes a flat red', () => {
   assert.deepEqual(flat('a', { modern: null }).rating, { level: 'yellow', missing: [], unknown: ['modern oder saniert'] });
-  const index = flat('b', { areaM2: null, rooms: null, rentTotal: null, modern: null, lat: null, lon: null }).rating;
+  const index = flat('b', { areaM2: null, rooms: null, rentTotal: null, modern: null, lift: null, lat: null, lon: null }).rating;
   assert.equal(index.level, 'yellow');
   assert.equal(index.missing.length, 0);
   assert.equal(index.unknown.length, E.CRITERIA.length);
@@ -295,15 +299,189 @@ test('modern: Fernwärme or "unsaniert" alone do not count', () => {
   assert.equal(modern('unsaniert, nicht renoviert'), false);
 });
 
-test('order: colour first, then half €/m² and half score, no price last in its colour', () => {
+test('order: colour first, then €/m² and score in equal parts, no price last in its colour', () => {
   const cheap = flat('cheap', { rentTotal: 605, modern: null }); // 11 €/m²
   const dear = flat('dear', { rentTotal: 760, modern: null }); // 13.82 €/m²
   const unpriced = flat('unpriced', { rentTotal: null, modern: null, kind: 'gemeinnuetzig', outdoorKinds: ['Balkon'], lift: true });
   const red = flat('red', { rentTotal: 850, ...FAR });
   const green = flat('green', { rentTotal: 770 });
   assert.deepEqual([unpriced, red, dear, green, cheap].sort(E.compareListings).map((l) => l.id), ['green', 'cheap', 'dear', 'unpriced', 'red']);
-  assert.equal(cheap.rank, Math.round((100 + cheap.score) / 2));
+  assert.equal(cheap.rank, Math.round(((1 - CONFIG.moveIn.weight) * (100 + cheap.score)) / 2));
   assert.equal(unpriced.rank, null);
+});
+
+test('rooms: a large 1-room flat meets the criterion and says so; the portals are asked for 1 room too', () => {
+  const one = flat('one', { rooms: 1, areaM2: 52, rentTotal: 620 });
+  assert.deepEqual(one.rating, { level: 'green', missing: [], unknown: [] });
+  assert.match(E.titleOf(one), /^1 Zi \(groß\) · 52 m² · /);
+  assert.match(E.titleOf(flat('two')), /^2 Zi · 55 m² · /);
+  const reqs = Object.fromEntries(E.buildRequests(ALL).map((r) => [r.source, r]));
+  assert.match(reqs.willhaben.url, /NO_OF_ROOMS_BUCKET=1X1/);
+  assert.equal(JSON.parse(reqs.immoscout.body).variables.params.numberOfRoomsFrom, '1');
+});
+
+test('digest: groups with a heading on their first flat, none for an empty group, the best flats on top', () => {
+  const url = 'https://example.org/wohnung_(1)';
+  const out = digest([
+    E.listing({ id: 'y1', ...IDEAL, areaM2: 60, modern: null, url }),
+    E.listing({ id: 'y2', ...IDEAL, areaM2: 61, rentTotal: 790, modern: null }),
+    E.listing({ id: 'g1', ...IDEAL, url, title: 'x' }),
+  ]);
+  const headings = out.items.map((i) => i.json.payload.content);
+  assert.deepEqual(headings, [undefined, '## 🟢 Alles erfüllt · 1 von 1', '## 🟡 1-2 fehlen oder unbekannt · 2 von 2', undefined]);
+  const top = out.items[0].json.payload.embeds[1];
+  assert.equal(top.title, 'Die besten 3');
+  assert.equal(top.description.split('\n').length, 3);
+  assert.match(top.description, /^1\. 🟢❔ \[2 Zi · 55 m² · € 700 · 12,73 €\/m² · Froschberg\]\(https:\/\/example\.org\/wohnung_%281%29\)\n/);
+  assert.equal(digest([]).items[0].json.payload.embeds.length, 2); // nothing new: no list of the best
+});
+
+test('digest: a long link is left out of the list of the best, never cut', () => {
+  const url = 'https://example.org/' + 'x'.repeat(900);
+  const out = digest([1, 2, 3].map((i) => E.listing({ id: 'l' + i, ...IDEAL, areaM2: 55 + i / 10, rentTotal: 700 + i, url })));
+  const { description } = out.items[0].json.payload.embeds[1];
+  assert.equal(description.split('\n').length, 2);
+  assert.ok(description.split('\n').every((x) => x.endsWith(')')));
+});
+
+// ---- lift, hidden addresses, the liked example ----
+
+test('lift: missing without one, met on the ground floor, unknown does not prevent green but is named', () => {
+  const lift = (over) => flat('l', { lift: null, ...over }).rating;
+  assert.deepEqual(lift({ lift: true }), { level: 'green', missing: [], unknown: [] });
+  assert.deepEqual(lift({ text: '3 ten Stock (kein Lift)', floor: '3' }), { level: 'yellow', missing: ['Lift'], unknown: [] });
+  assert.deepEqual(lift({ floor: '2' }), { level: 'green', missing: [], unknown: ['Lift'] });
+  for (const floor of ['EG', '0', 'Parterre']) assert.deepEqual(lift({ floor, text: 'ohne Lift' }).missing, [], floor);
+  assert.deepEqual(lift({ floor: 'Mezzanin', text: 'ohne Aufzug' }).missing, ['Lift']);
+  const detect = (text) => E.listing({ id: 'x', text }).lift;
+  for (const t of ['2. Stock mit Lift', 'im 2. Liftstock', 'Ein Lift ist vorhanden']) assert.equal(detect(t), true, t);
+  for (const t of ['im 2.OG (ohne Lift)', 'kein Aufzug', 'Lift: nein']) assert.equal(detect(t), false, t);
+  assert.equal(detect('Helle Wohnung'), null);
+});
+
+// "we liked this one except the no lift" (2026-12-20), without address, names and contact. willhaben search result.
+const LIKED = {
+  id: 1, adTypeId: 1, attributes: { attribute: Object.entries({
+    HEADING: 'Mietwohnung mit Loggia', BODY_DYN: 'Ruhig gelegene INNENSTADT - WOHNUNG im 2.OG (ohne Lift). Küche, Bad, WC.',
+    POSTCODE: '4020', COORDINATES: '48.288150787353516,14.29234504699707', ESTATE_SIZE: '50', NUMBER_OF_ROOMS: '1',
+    PRICE: '590', FLOOR: '2', FREE_AREA_TYPE_NAME: 'Loggia', PROPERTY_TYPE: 'Wohnung',
+  }).map(([name, value]) => ({ name, values: [value] })) },
+};
+
+test('liked example: near the top, only the lift is missing', () => {
+  const page = { props: { pageProps: { searchResult: { advertSummaryList: { advertSummary: [LIKED] } } } } };
+  const [l] = E.PARSERS.willhaben(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(page)}</script>`);
+  assert.equal(E.rejectReason(l, CONFIG), null);
+  E.enrich(l, CONFIG, NOW);
+  assert.deepEqual(l.rating, { level: 'yellow', missing: ['Lift'], unknown: ['modern oder saniert'] });
+  assert.equal(l.zone.name, 'Innenstadt'); // from the text: the coordinates are only the point of the postcode
+  assert.ok(l.rank >= 65, `rank ${l.rank}`);
+  const plain = flat('plain', { rooms: 2, areaM2: 50, rentTotal: 590, modern: null, lat: 48.27, lon: 14.31 });
+  assert.equal([plain, l].sort(E.compareListings)[0], l);
+});
+
+test('location: the point willhaben uses for a hidden address is no location', () => {
+  const hidden = flat('h', { lat: 48.288150787353516, lon: 14.29234504699707 });
+  assert.equal(hidden.zone, null);
+  assert.equal(hidden.hbfKm, null);
+  assert.deepEqual(hidden.rating.unknown, ['Wunschlage']);
+});
+
+test('dedupe: the same long title on two portals is one flat, and facts of both count', () => {
+  const same = { plz: '4020', areaM2: 50, rooms: 2, title: 'Mietwohnung mit Loggia in ruhiger Lage' };
+  const saved = { ...E.PARSERS };
+  E.PARSERS.willhaben = () => [E.listing({ id: 'w', ...same, rentTotal: 590, text: 'ohne Lift', floor: '2' })];
+  E.PARSERS.immoscout = () => [E.listing({ id: 'i', ...same, rentTotal: 505, rentEstimated: true, modern: true })];
+  try {
+    const ok = { statusCode: 200, body: '' };
+    const out = E.evaluate([{ source: 'willhaben', label: 'willhaben' }, { source: 'immoscout', label: 'ImmoScout24' }], [ok, ok], [], [], CONFIG, {}, NOW);
+    assert.equal(out.stats.fresh, 1);
+    assert.equal(fieldOf(out.items[1].json.payload.embeds[0], 'Kriterien'), 'Fehlt: Lift\nUnbekannt: Wunschlage');
+  } finally {
+    Object.assign(E.PARSERS, saved);
+  }
+});
+
+// ---- move-in ----
+
+const moveIn = (fields, now = NOW) => E.moveInOf(E.listing({ id: 'm', ...fields }), CONFIG, now);
+
+test('move-in: the formats of the sources', () => {
+  const check = (cases, make) => {
+    for (const [text, kind, shown] of cases) {
+      const m = moveIn(make(text));
+      assert.equal(m.kind, kind, text);
+      assert.ok(m.text.startsWith(shown), `${text}: ${m.text}`);
+    }
+  };
+  // GWG and derStandard have a field
+  check([
+    ['ab sofort', 'now', 'sofort · 10 Monate vor Oktober 2027'],
+    ['sofort', 'now', 'sofort'],
+    ['15.01.2027', 'early', '15. Jänner 2027 · 9 Monate vor Oktober 2027'],
+    ['ab 17.01.2027', 'early', '17. Jänner 2027'],
+    ['2026-04-01', 'now', 'sofort'], // the date has passed
+    ['01.10.2027', 'near', '1. Oktober 2027 · passt zu Oktober 2027'],
+    ['Mitte November 2027', 'near', 'November 2027'],
+    ['Q4 2027', 'near', 'Oktober 2027 bis Dezember 2027'],
+    ['4. Quartal 2027', 'near', 'Oktober 2027 bis Dezember 2027'],
+    ['Herbst 2027', 'near', 'September 2027 bis November 2027'],
+    ['1. Quartal 2028', 'late', 'Jänner 2028 bis März 2028 · 3 Monate nach Oktober 2027'],
+    ['März 2028', 'late', 'März 2028 · 5 Monate nach Oktober 2027'],
+    ['Mitte November', 'unknown', 'Mitte November (kein genaues Datum)'], // which year?
+    ['nach Vereinbarung', 'unknown', 'nach Vereinbarung (kein genaues Datum)'],
+    ['2027', 'unknown', '2027 (kein genaues Datum)'],
+    ['31.13.2027', 'unknown', '31.13.2027 (kein genaues Datum)'],
+  ], (availableFrom) => ({ availableFrom }));
+  // willhaben, ImmoScout24 and WAG only mention it in the title or the teaser text (seen on 2026-12-20)
+  check([
+    ['Gut aufgeteilte 2 Zimmerwohnung mit Loggia - ab sofort verfügbar!', 'now', 'sofort'],
+    ['Wohnhaus OHNE LIFT ab sofort unmöbliert zu vermieten', 'now', 'sofort'],
+    ['Helle 2,5-Zimmer Wohnung mit Außenstellplatz ab 01.01.2027 verfügbar!', 'early', '1. Jänner 2027'],
+    ['Tolle 2-Zimmer-Wohnung mit hofseitiger Terrasse - verfügbar ab April 2027', 'early', 'April 2027 · 6 Monate'],
+    ['Küche: Beziehbar ab 1. März 2027', 'early', '1. März 2027 · 7 Monate'],
+    ['Top 6 • Verfügbar ab Jänner 2027 bzw. nach Vereinbarung', 'early', 'Jänner 2027'],
+    ['Grüne Ruhelage! Bezugsbereit mit 01. Jänner 2027!', 'early', '1. Jänner 2027'],
+    ['Neubau, Fertigstellung Herbst 2027', 'near', 'September 2027 bis November 2027'],
+  ], (title) => ({ title }));
+});
+
+test('move-in: never guessed', () => {
+  for (const title of [
+    'Zentral gelegene Wohnung (Fertigstellung 2014) im Herzen von Linz-Urfahr', // age of the house
+    '1 MONAT MIETFREI! Moderne Wohnung', 'Provisionsfrei 2027', 'Moderne Wohnung wird frei - Sichere dir deinen Termin!',
+    'Bezugsfertig mit Beginn Weihnachtsferien', 'ist aktuell TOP 5 zur Miete verfügbar. Die 57,64m² Wohnfläche',
+    'Erstbezug in Ebelsberg', 'nach Vereinbarung zu vermieten', 'nicht ab sofort verfügbar',
+  ]) assert.deepEqual(moveIn({ title }), { kind: 'unknown', text: 'unbekannt' }, title);
+});
+
+test('move-in: GWG lists a date for every flat, ImmoScout24 only in some headlines', () => {
+  const kinds = (ls) => ls.map((l) => E.moveInOf(l, CONFIG, NOW).kind);
+  assert.ok(!kinds(E.PARSERS.gwg(FIXTURES.gwg)).includes('unknown'));
+  assert.ok(kinds(E.PARSERS.immoscout(FIXTURES.immoscout)).includes('unknown'));
+});
+
+test('move-in: close to the target comes first in its colour, but changes no colour', () => {
+  const near = flat('near', { availableFrom: '01.10.2027', rentTotal: 770 });
+  const soon = flat('soon', { availableFrom: 'ab sofort', rentTotal: 745 });
+  const unknown = flat('unknown', { rentTotal: 745 });
+  assert.deepEqual([near, soon, unknown].map((l) => l.rating.level), ['green', 'green', 'green']);
+  assert.equal(soon.rank, unknown.rank); // only the target month gives points
+  assert.equal([soon, unknown, near].sort(E.compareListings)[0].id, 'near');
+  const yellow = flat('yellow', { availableFrom: '01.10.2027', modern: null });
+  assert.equal([yellow, soon].sort(E.compareListings)[0].id, 'soon');
+  assert.equal(E.rejectReason(soon, CONFIG), null);
+});
+
+test('move-in: shown on every flat and counted in the overview', () => {
+  const out = digest(['01.10.2027', 'ab sofort', '15.01.2027', '01.03.2028', null].map((availableFrom, i) => E.listing({ id: `m${i}`, ...IDEAL, areaM2: 55 + i / 10, rentTotal: 700 + i, availableFrom })));
+  const overview = out.items[0].json.payload;
+  const flats = out.items.slice(1).map((i) => i.json.payload.embeds[0]);
+  assert.equal(partOf(overview, 'Bezug (Ziel: Oktober 2027)').split('\n').length, 5);
+  assert.match(partOf(overview, 'Bezug (Ziel'), /^🎯 1 \(1\): nah dran \(August 2027 bis Dezember 2027\)\n/);
+  assert.deepEqual(Object.values(out.stats.moveIn).map((c) => c.fresh), [1, 1, 1, 1, 1]);
+  assert.ok(flats.every((e) => e.fields[0].name === 'Bezug ab'));
+  assert.equal(flats[0].fields[0].value, '🎯 1. Oktober 2027 · passt zu Oktober 2027');
 });
 
 test('digest: the overview names criteria, colours and counts; entries name what is open', () => {
@@ -312,10 +490,11 @@ test('digest: the overview names criteria, colours and counts; entries name what
     E.listing({ id: 'y', ...IDEAL, areaM2: 60, rentTotal: 780, title: 'ohne Angabe', modern: null, ...FAR }),
     E.listing({ id: 'g', ...IDEAL }),
   ]);
-  const [head, ...flats] = out.items.flatMap((i) => i.json.payload.embeds);
-  for (const c of E.CRITERIA) assert.ok(fieldOf(head, 'Kriterien').includes(`• ${c.name(CONFIG)}`));
-  assert.equal(fieldOf(head, 'Kriterien').split('\n').length, E.CRITERIA.length);
-  assert.match(fieldOf(head, 'Farben'), /^🟢 1 \(1\): .*\n🟡 1 \(1\): .*\n🔴 1 \(1\): /);
+  const overview = out.items[0].json.payload;
+  const flats = out.items.slice(1).map((i) => i.json.payload.embeds[0]);
+  for (const c of E.CRITERIA) assert.ok(partOf(overview, 'Kriterien').includes(`• ${c.name(CONFIG)}`));
+  assert.equal(partOf(overview, 'Kriterien').split('\n').length, E.CRITERIA.length);
+  assert.match(partOf(overview, 'Gruppen'), /^🟢 1 \(1\): .*\n🟡 1 \(1\): .*\n🔴 1 \(1\): /);
   assert.deepEqual(flats.map((e) => e.color), [E.COLORS.green, E.COLORS.yellow, E.COLORS.red]);
   assert.ok(flats.every((e) => /\d €\/m²/.test(e.title)));
   assert.equal(fieldOf(flats[0], 'Kriterien'), undefined);
@@ -336,7 +515,7 @@ test('digest: the daily limit keeps green, then yellow; long texts stay inside t
   for (const { json: { payload } } of out.items) {
     assert.deepEqual(E.validatePayload(payload), []);
     assert.ok(payload.embeds.length <= 10);
-    const chars = payload.embeds.flatMap((e) => [e.title, e.description, e.footer && e.footer.text, ...e.fields.flatMap((f) => [f.name, f.value])]).join('').length;
+    const chars = payload.embeds.flatMap((e) => [e.title, e.description, e.footer && e.footer.text, ...(e.fields || []).flatMap((f) => [f.name, f.value])]).join('').length;
     assert.ok(chars <= 6000, `${chars} characters`);
   }
 });
@@ -464,7 +643,7 @@ test('workflow: the Code nodes run end to end on the fixtures', async () => {
   const geo = await run('Geocode requests', outputs['Fetch sources']);
   assert.ok(geo.length >= 1);
   outputs['Fetch geocodes'] = http(geo, (r) => (r.source === 'none' ? { error: 'none' } : { statusCode: 200, body: '[{"lat":"48.3062","lon":"14.2893"}]' }));
-  const overview = (items) => fieldOf(items[0].json.payload.embeds[0], 'Favoriten');
+  const overview = (items) => partOf(items[0].json.payload, 'Favoriten');
   mode = 'test';
   assert.match(overview(await run('Evaluate', outputs['Fetch geocodes'])), /Testlauf/);
   mode = 'production';
