@@ -147,7 +147,7 @@ with the current one. Recover the old key first (Bitwarden) and seal it as `n8n-
 
 - `n8n-security-breaches`: SealedSecret in [sealed-secrets/](./sealed-secrets) (Discord webhook of the EduSim
   breaches channel)
-- `n8n-apartment-hunt`: SealedSecret in [sealed-secrets/](./sealed-secrets) (Discord webhook of the apartment channel,
+- `n8n-apartment-hunt`: SealedSecret in [sealed-secrets/](./sealed-secrets) (Discord webhooks of the apartment and the favourites channel,
   workflow [Apartment hunt Linz](./apartment-hunt/README.md))
 
 A changed Secret does not restart the pod: `kubectl -n automation rollout restart deploy/n8n`.

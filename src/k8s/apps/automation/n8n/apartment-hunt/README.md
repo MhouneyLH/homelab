@@ -30,8 +30,17 @@ Daily 07:30 / Manual run
   -> Fetch geocodes      Nominatim (OpenStreetMap), one request every 1.2 s
   -> Evaluate            parse, filter, score, dedupe across sources, pack Discord messages
   -> Discord post        $env.APARTMENT_HUNT_DISCORD_WEBHOOK_URL
-  -> Commit posted       marks the listings of accepted messages as seen
+  -> Commit posted       marks the listings of accepted messages as seen, keeps the message ids
+
+Every 10 minutes, 08:00-23:50
+  -> Favourite checks    messages to look at
+  -> Read reactions      one GET per message, every 1.2 s
+  -> Pick favourites     the ones with a thumbs-up
+  -> Favourites post     $env.APARTMENT_HUNT_FAVOURITES_WEBHOOK_URL
+  -> Commit favourites   marks them as forwarded
 ```
+
+The HTTP Request nodes need a static `sendBody: true`: n8n allows no expression there and drops the body fields otherwise.
 
 Code nodes in n8n 2.x cannot make HTTP requests, so all fetching happens in HTTP Request nodes. Listings count as seen
 only after Discord accepted their message, so a failed post comes again the next day. Seen keys and the geocode cache
@@ -39,12 +48,13 @@ are stored in the workflow static data. Static data is saved only by production 
 
 ## Digest
 
-- The first embed is a header: counts, and one line per source (✅ ok, ❌ failed with the reason). A site that changes its
-  HTML or blocks the request shows up here instead of failing silently. The header is posted even on days with
-  nothing new (`postWhenEmpty`).
-- Then up to 25 new flats (`maxPerDigest`), best score first. The rest stays unseen and is posted the next day. The first
-  run therefore takes a few days to work through what is already online.
+- The first message is the overview: counts, the criteria, what the colours mean with the number of flats per colour, and
+  one line per source (✅ ok, ❌ failed with the reason). A site that changes its HTML or blocks the request shows up here
+  instead of failing silently. The overview is posted even on days with nothing new (`postWhenEmpty`).
+- Then up to 25 new flats (`maxPerDigest`), see [Colours and order](#colours-and-order). The rest stays unseen and is
+  posted the next day. The first run therefore takes a few days to work through what is already online.
 - Each flat shows:
+  - the missing and unknown criteria (yellow and red)
   - Gesamtmiete and EUR/m²
   - one-off money: Eigenmittel, Kaution, Provision
   - outdoor space
@@ -53,6 +63,40 @@ are stored in the workflow static data. Static data is saved only by production 
   - a busy-street warning, and flags such as Mietkauf, befristet and Lift
 - The same flat on two portals is posted once, with "(auch …)". It is matched by postcode and area, by the exact rent, or
   by being close with a similar rent.
+
+## Colours and order
+
+| Colour | Meaning |
+|---|---|
+| 🟢 green | all criteria met |
+| 🟡 yellow | 1 or 2 missing, or something is unknown |
+| 🔴 red | 3 or more missing (`criteria.redFrom`) |
+
+- **Criteria:**
+  - Gesamtmiete up to €800 (`filter.targetRent`)
+  - up to 14 €/m² (`criteria.maxPricePerM2`)
+  - in a wanted area, or at most 0.7 km outside it (`score.zoneNearKm`)
+  - 45-65 m²
+  - at least 2 rooms
+  - modern or renovated
+- **Unknown** means the listing does not say. It is named on the flat and prevents green, but does not count as missing, so
+  it never makes a flat red. Most list pages say nothing about the condition, so "modern" is often unknown.
+- **Order:** green, yellow, red. Inside a colour by "Gesamt": half €/m² (11 €/m² or less = 100 points, 17 or more = 0),
+  half the score below. Flats without a price or size come last in their colour.
+- Outdoor space, lift, distance to Hbf, a busy street, Provision and befristet change the score, not the colour.
+
+## Favourites
+
+A 👍 (any skin tone, from anyone) on a flat copies it to the favourites channel, once per flat.
+
+- Each flat is its own message, so a reaction belongs to one flat. Only the overview notifies; flats are posted silently.
+- Webhooks get no reaction events. Every 10 minutes between 08:00 and 23:50 the workflow reads its own messages back
+  (`GET /webhooks/{id}/{token}/messages/{message id}`) and looks at `reactions`. No bot is needed.
+- Messages of the last 2 days are read every time, older ones every 2 hours, up to 14 days (`favourites` in `config.js`).
+- A flat counts as forwarded only after Discord accepted the copy. A failed one is tried again by the next run.
+- The message ids are in the same workflow static data as the seen list, and the later of two overlapping runs would win.
+  So the polling hours stay clear of the digest. Start a CLI run of the digest between two polls.
+- Runs started in the editor save no static data: 👍 on their messages does nothing, and the overview says so.
 
 ## Filter and score (`config.js`)
 
@@ -113,8 +157,8 @@ day. ImmoScout24's GraphQL schema is internal and can change without notice. Whe
 ## Setup
 
 1. Secret: `n8n-apartment-hunt` (SealedSecret
-   [`../sealed-secrets/n8n-apartment-hunt-sealed.yml`](../sealed-secrets/n8n-apartment-hunt-sealed.yml), env var
-   `APARTMENT_HUNT_DISCORD_WEBHOOK_URL`) is synced by ArgoCD. n8n reads it through `main.extraSecretNamesForEnvFrom` in
+   [`../sealed-secrets/n8n-apartment-hunt-sealed.yml`](../sealed-secrets/n8n-apartment-hunt-sealed.yml), env vars
+   `APARTMENT_HUNT_DISCORD_WEBHOOK_URL` and `APARTMENT_HUNT_FAVOURITES_WEBHOOK_URL`) is synced by ArgoCD. n8n reads it through `main.extraSecretNamesForEnvFrom` in
    [`../values.yml`](../values.yml). After the first sync: `kubectl -n automation rollout restart deploy/n8n`.
 2. Import the workflow once: n8n editor, Workflows, Import from file, `workflows/apartment-hunt-linz.json`.
 3. Run it once with "Manual run" to check it, then activate it. Only activated (production) runs save the seen list, so
