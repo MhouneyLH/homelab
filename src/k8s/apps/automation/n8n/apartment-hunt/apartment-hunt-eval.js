@@ -6,18 +6,24 @@
 // Flow:
 //   Build requests -> Fetch sources (HTTP Request, one item per request, never throws)
 //   -> Geocode requests (addresses without coordinates, cached) -> Fetch geocodes (Nominatim, 1 request/s)
-//   -> Evaluate (parse, filter, score, pack Discord messages) -> Discord post -> Commit posted (mark as seen)
+//   -> Evaluate (parse, filter, rate, one Discord message per flat) -> Discord post -> Commit posted (mark as seen)
+//   Every 10 minutes: Favourite checks -> Read reactions -> Pick favourites -> Favourites post -> Commit favourites
 // Evaluate never marks listings as seen; Commit does, only for messages Discord accepted, so a failed post is
 // retried by the next run and nothing is posted twice.
 
-const LIMITS = { embeds: 10, total: 5800, content: 2000, title: 256, description: 1000, field: 1000, fields: 25 };
+const LIMITS = { embeds: 10, content: 2000, title: 256, description: 1000, field: 1000, fields: 25 };
 const DAY_MS = 24 * 3600 * 1000;
-const COLORS = { top: 0x2e7d32, good: 0x7cb342, ok: 0xf9a825, weak: 0x9e9e9e, info: 0x455a64, warn: 0xe65100 };
+const COLORS = { green: 0x2e7d32, yellow: 0xfbc02d, red: 0xc62828, info: 0x455a64, warn: 0xe65100 };
 
 // ---- small helpers ----
 
 const clip = (text, max) => {
   const t = String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim();
+  return t.length > max ? t.slice(0, max - 3).trimEnd() + '...' : t;
+};
+// like clip, but keeps the line breaks
+const clipLines = (lines, max) => {
+  const t = lines.map((x) => clip(x, max)).filter(Boolean).join('\n');
   return t.length > max ? t.slice(0, max - 3).trimEnd() + '...' : t;
 };
 const isHttpUrl = (u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u);
@@ -85,7 +91,7 @@ function detectFeatures(text) {
   return {
     outdoorKinds,
     lift: /(personen)?(lift|aufzug)\b(?!\s*:\s*nein)/i.test(t) && !/(kein|ohne)\s+(lift|aufzug)/i.test(t),
-    modern: /(erstbezug|neubau|neuwertig|generalsaniert|kernsaniert|saniert|renoviert|niedrigenergie|passivhaus|fu(ss|ß)bodenheizung|fernwärme)/i.test(t),
+    modern: /(erstbezug|neubau|neuwertig|(?<!un|nicht )(saniert|renoviert)|niedrigenergie|passivhaus|fu(ss|ß)bodenheizung)/i.test(t),
     mietkauf: /miet\s*-?\s*kauf|kaufoption|eigentumsoption/i.test(t),
     temporary: /befristet/i.test(t) && !/unbefristet/i.test(t),
     commission: /provisionsfrei|keine\s+provision/i.test(t) ? false : /provision/i.test(t) ? true : null,
@@ -531,6 +537,57 @@ function scoreOf(l, cfg) {
   return { score: total, parts };
 }
 
+// ---- criteria and colour ----
+
+const rentOf = (l) => (l.rentTotal !== null ? l.rentTotal : l.rentNet);
+const perM2Of = (l) => (rentOf(l) !== null && l.areaM2 ? Math.round((100 * rentOf(l)) / l.areaM2) / 100 : null);
+const num = (n) => String(n).replace('.', ',');
+
+// What the flat should offer. test() gives true (met), false (missing) or null (the listing does not say).
+// Only the net rent is known: the Gesamtmiete is higher, so a limit can be broken but not confirmed.
+const CRITERIA = [
+  { name: (cfg) => `Gesamtmiete bis ${cfg.filter.targetRent} €`, test: (l, cfg) => atMost(rentOf(l), cfg.filter.targetRent, l) },
+  { name: (cfg) => `bis ${num(cfg.criteria.maxPricePerM2)} €/m²`, test: (l, cfg) => atMost(perM2Of(l), cfg.criteria.maxPricePerM2, l) },
+  { name: (cfg) => `Wunschlage (höchstens ${num(cfg.score.zoneNearKm)} km daneben)`, short: 'Wunschlage', test: (l, cfg) => inWantedArea(l, cfg) },
+  { name: (cfg) => `${cfg.filter.minArea}-${cfg.filter.maxArea} m²`, test: (l, cfg) => (l.areaM2 === null ? null : l.areaM2 >= cfg.filter.minArea && l.areaM2 <= cfg.filter.maxArea) },
+  { name: (cfg) => `ab ${cfg.filter.minRooms} Zimmern`, test: (l, cfg) => (l.rooms === null ? null : l.rooms >= cfg.filter.minRooms) },
+  { name: () => 'modern oder saniert', test: (l) => (l.modern ? true : null) }, // listings never say "not modern"
+];
+const atMost = (value, limit, l) => (value === null ? null : value > limit ? false : l.rentTotal !== null ? true : null);
+const inWantedArea = (l, cfg) => {
+  if (!l.zone) return null; // no coordinates and no known district
+  return l.zone.inside || (l.zone.edge !== undefined && l.zone.edge <= cfg.score.zoneNearKm);
+};
+
+const LEVELS = ['green', 'yellow', 'red'];
+
+// green: everything met; red: at least redFrom criteria missing; yellow: the rest. Something unknown prevents green, but
+// is not counted as missing, so it never makes a flat red.
+function rate(l, cfg) {
+  const results = CRITERIA.map((c) => ({ name: c.short || c.name(cfg), result: c.test(l, cfg) }));
+  const missing = results.filter((r) => r.result === false).map((r) => r.name);
+  const unknown = results.filter((r) => r.result === null).map((r) => r.name);
+  const level = missing.length >= cfg.criteria.redFrom ? 'red' : missing.length || unknown.length ? 'yellow' : 'green';
+  return { level, missing, unknown };
+}
+
+// Order inside a colour: half €/m² (0-100 points between badPricePerM2 and goodPricePerM2), half the fit score.
+function rankOf(l, cfg) {
+  const perM2 = perM2Of(l);
+  if (perM2 === null) return null;
+  const { goodPricePerM2: good, badPricePerM2: bad } = cfg.score;
+  return Math.round((100 * Math.max(0, Math.min(1, (bad - perM2) / (bad - good))) + l.score) / 2);
+}
+
+// green, yellow, red; then the best rank; without a price or size last in the colour; then the cheaper €/m²
+function compareListings(a, b) {
+  return LEVELS.indexOf(a.rating.level) - LEVELS.indexOf(b.rating.level)
+    || (a.rank === null) - (b.rank === null)
+    || b.rank - a.rank
+    || perM2Of(a) - perM2Of(b)
+    || b.score - a.score;
+}
+
 function enrich(l, cfg) {
   l.zone = zoneOf(l, cfg);
   l.hbfKm = l.lat !== null ? haversineKm(l, cfg.hbf) : null;
@@ -538,6 +595,8 @@ function enrich(l, cfg) {
   const { score, parts } = scoreOf(l, cfg);
   l.score = score;
   l.scoreParts = parts;
+  l.rating = rate(l, cfg);
+  l.rank = rankOf(l, cfg);
   return l;
 }
 
@@ -632,10 +691,10 @@ const eur = (n) => (n === null || n === undefined ? '?' : '€ ' + Math.round(n)
 const yesNo = (v) => (v === true ? 'ja' : v === false ? 'nein' : '?');
 
 function embedOf(l, cfg) {
-  const price = l.rentTotal !== null ? l.rentTotal : l.rentNet;
-  const perM2 = price && l.areaM2 ? (price / l.areaM2).toFixed(2).replace('.', ',') : '?';
+  const price = rentOf(l);
+  const perM2 = perM2Of(l) === null ? '?' : perM2Of(l).toFixed(2).replace('.', ',');
   const where = l.zone && l.zone.inside ? l.zone.name : ({ 4020: 'Linz', 4030: 'Linz-Süd', 4040: 'Urfahr' }[l.plz] || 'Linz');
-  const title = price === null && !l.areaM2 ? clip(`${l.provider || l.sourceLabel}: ${l.title || 'neue Wohnung'}`, LIMITS.title) : clip(`${l.rentEstimated ? '≈ ' : ''}${eur(price)} · ${l.areaM2 ? Math.round(l.areaM2) : '?'} m² · ${l.rooms !== null ? l.rooms + ' Zi' : '? Zi'} · ${where}`, LIMITS.title);
+  const title = price === null && !l.areaM2 ? clip(`${l.provider || l.sourceLabel}: ${l.title || 'neue Wohnung'}`, LIMITS.title) : clip(`${l.rentEstimated ? '≈ ' : ''}${eur(price)} · ${l.areaM2 ? Math.round(l.areaM2) : '?'} m² · ${perM2} €/m² · ${l.rooms !== null ? l.rooms + ' Zi' : '? Zi'} · ${where}`, LIMITS.title);
   const priceLine = l.rentEstimated
     ? `≈ ${eur(l.rentTotal)} gesamt (geschätzt aus ${eur(l.rentWarm)} inkl. Heizung)`
     : l.rentTotal !== null
@@ -651,18 +710,22 @@ function embedOf(l, cfg) {
   const flags = [l.mietkauf ? 'Mietkauf' : null, l.temporary ? 'befristet' : null, l.modern ? 'modern/saniert' : null,
     l.lift ? 'Lift' : null, l.floor !== null ? `Stock: ${l.floor}` : null, l.availableFrom ? `frei ab ${l.availableFrom}` : null].filter(Boolean).join(' · ');
   const fields = [
-    { name: 'Miete', value: clip(price === null ? priceLine : `${priceLine} · ${perM2} €/m²`, LIMITS.field), inline: false },
+    { name: 'Miete', value: clip(`${priceLine} · ${perM2} €/m²`, LIMITS.field), inline: false },
     { name: 'Einmalig', value: clip(once, LIMITS.field), inline: true },
     { name: 'Freifläche', value: clip(l.outdoorKinds && l.outdoorKinds.length ? l.outdoorKinds.join(', ') : 'keine erwähnt', LIMITS.field), inline: true },
     { name: 'Lage', value: clip(loc || '?', LIMITS.field), inline: false },
   ];
+  const { level, missing, unknown } = l.rating;
+  if (level !== 'green') {
+    const open = [missing.length ? `Fehlt: ${missing.join(', ')}` : '', unknown.length ? `Unbekannt: ${unknown.join(', ')}` : ''];
+    fields.push({ name: 'Kriterien', value: clipLines(open, LIMITS.field), inline: false });
+  }
   if (flags) fields.push({ name: 'Details', value: clip(flags, LIMITS.field), inline: false });
-  const color = l.score >= 70 ? COLORS.top : l.score >= 55 ? COLORS.good : l.score >= 40 ? COLORS.ok : COLORS.weak;
   const e = {
     title,
     description: [clip(l.title, 200), clip([l.street, [l.plz, l.city || 'Linz'].filter(Boolean).join(' ')].filter(Boolean).join(', '), 100)].filter(Boolean).join('\n'),
-    color, fields,
-    footer: { text: clip(`Score ${l.score}/100 · ${l.sourceLabel || l.source}${l.alsoOn ? ' (auch ' + l.alsoOn.join(', ') + ')' : ''}${l.provider && l.provider !== l.sourceLabel ? ' · ' + l.provider : ''}`, 200) },
+    color: COLORS[level], fields,
+    footer: { text: clip(`${l.rank === null ? '' : `Gesamt ${l.rank}/100 · `}Score ${l.score}/100 · ${l.sourceLabel || l.source}${l.alsoOn ? ' (auch ' + l.alsoOn.join(', ') + ')' : ''}${l.provider && l.provider !== l.sourceLabel ? ' · ' + l.provider : ''}`, 200) },
   };
   if (isHttpUrl(l.url)) e.url = l.url;
   if (isHttpUrl(l.image)) e.thumbnail = { url: l.image };
@@ -689,40 +752,54 @@ function validatePayload(p) {
   return problems;
 }
 
-// pack embeds into messages (max 10 embeds and ~5800 characters each); keys tell Commit what a message carried
-function packMessages(entries) {
-  const messages = [];
-  let cur = null;
-  for (const { embed, keys } of entries) {
-    const size = embedSize(embed);
-    if (!cur || cur.payload.embeds.length >= LIMITS.embeds || cur.size + size > LIMITS.total) {
-      cur = { payload: { embeds: [], allowed_mentions: { parse: [] } }, keys: [], size: 0 };
-      messages.push(cur);
-    }
-    cur.payload.embeds.push(embed);
-    cur.keys.push(...keys);
-    cur.size += size;
-  }
-  return messages.map(({ payload, keys }) => ({ payload, keys }));
-}
+// One message per flat, so a reaction on a message belongs to one flat. Only the overview makes a notification sound.
+const SUPPRESS_NOTIFICATIONS = 1 << 12;
+const messageOf = (embed, keys = []) => ({
+  payload: { embeds: [embed], allowed_mentions: { parse: [] }, ...(keys.length ? { flags: SUPPRESS_NOTIFICATIONS } : {}) },
+  keys,
+});
 
-function headerEmbed(stats, sources, cfg, now) {
+function headerEmbed(stats, sources, cfg, now, testRun) {
   const day = now.toLocaleDateString('de-AT', { timeZone: cfg.timezone, day: '2-digit', month: '2-digit', year: 'numeric' });
   const srcLines = Object.values(sources).map((s) => `${s.failed && !s.ok ? '❌' : s.failed ? '⚠️' : '✅'} ${s.label}: ${s.found}${s.error ? ' (' + s.error + ')' : ''}`);
   const desc = stats.fresh > 0
     ? `${stats.fresh} neue passende Wohnung${stats.fresh === 1 ? '' : 'en'}${stats.shown < stats.fresh ? ` (die besten ${stats.shown} hier, Rest morgen)` : ''}.`
     : 'Keine neuen passenden Wohnungen heute.';
+  const { redFrom } = cfg.criteria;
+  const count = (level) => `${stats.levels[level].fresh} (${stats.levels[level].shown})`;
+  const colourLines = [
+    `🟢 ${count('green')}: alle Kriterien erfüllt, ansehen lohnt sich`,
+    `🟡 ${count('yellow')}: 1-${redFrom - 1} fehlen oder etwas ist unbekannt`,
+    `🔴 ${count('red')}: ${redFrom} oder mehr fehlen`,
+  ];
   return {
     title: `Wohnungs-Digest Linz, ${day}`,
-    description: clip(`${desc}\nGescannt: ${stats.scanned} · passend: ${stats.matching} (schon gemeldet: ${stats.alreadySeen})\nFilter: ${cfg.filter.minArea}-${cfg.filter.maxArea} m², ab ${cfg.filter.minRooms} Zi, bis ${eur(cfg.filter.maxRent)} gesamt, Eigenmittel bis ${eur(cfg.filter.maxOwnFunds)}`, LIMITS.description),
+    description: clipLines([
+      desc,
+      `Gescannt: ${stats.scanned} · passend: ${stats.matching} (schon gemeldet: ${stats.alreadySeen})`,
+      `Filter: ${cfg.filter.minArea}-${cfg.filter.maxArea} m², ab ${cfg.filter.minRooms} Zi, bis ${eur(cfg.filter.maxRent)} gesamt, Eigenmittel bis ${eur(cfg.filter.maxOwnFunds)}`,
+    ], LIMITS.description),
     color: Object.values(sources).some((s) => s.failed && !s.ok) ? COLORS.warn : COLORS.info,
-    fields: [{ name: 'Quellen', value: clip(srcLines.join('\n') || 'keine', LIMITS.field), inline: false }],
+    fields: [
+      { name: 'Kriterien', value: clipLines(CRITERIA.map((c) => `• ${c.name(cfg)}`), LIMITS.field), inline: false },
+      { name: 'Farben (neu, davon hier gezeigt)', value: clipLines(colourLines, LIMITS.field), inline: false },
+      { name: 'Reihenfolge', value: 'Erst Farbe, dann Gesamtpunkte: halb €/m², halb Score (Lage, Miete, Freifläche, Zustand, ...).', inline: false },
+      {
+        name: 'Favoriten',
+        value: testRun
+          ? 'Testlauf aus dem Editor: 👍 wird bei diesen Nachrichten nicht übernommen.'
+          : `👍 auf eine Wohnung kopiert sie in den Favoriten-Kanal (Prüfung alle ${cfg.favourites.everyMinutes} min, 8-24 Uhr).`,
+        inline: false,
+      },
+      { name: 'Quellen', value: clipLines(srcLines, LIMITS.field) || 'keine', inline: false },
+    ],
   };
 }
 
 // ---- evaluate and commit ----
 
-function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticData, now) {
+// testRun: started in the editor. n8n then saves no static data: flats are not marked as seen, reactions not tracked.
+function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticData, now, testRun = false) {
   staticData.seen = staticData.seen || {};
   staticData.geocache = staticData.geocache || {};
   const { listings, sources, warnings } = collect(requests, responses, cfg);
@@ -772,12 +849,14 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
     if (l.score < cfg.minScore) continue;
     fresh.push({ l, keys });
   }
-  fresh.sort((a, b) => b.l.score - a.l.score);
+  fresh.sort((a, b) => compareListings(a.l, b.l));
   const shown = fresh.slice(0, cfg.maxPerDigest);
-  const stats = { scanned: listings.length, matching: groups.length, alreadySeen, fresh: fresh.length, shown: shown.length, rejected, failed: Object.values(sources).filter((s) => s.failed && !s.ok).length };
+  const countLevel = (entries, level) => entries.filter(({ l }) => l.rating.level === level).length;
+  const levels = Object.fromEntries(LEVELS.map((level) => [level, { fresh: countLevel(fresh, level), shown: countLevel(shown, level) }]));
+  const stats = { levels, scanned: listings.length, matching: groups.length, alreadySeen, fresh: fresh.length, shown: shown.length, rejected, failed: Object.values(sources).filter((s) => s.failed && !s.ok).length };
 
-  const entries = shown.map(({ l, keys }) => ({ embed: embedOf(l, cfg), keys }));
-  const messages = packMessages([{ embed: headerEmbed(stats, sources, cfg, now), keys: [] }, ...entries]);
+  const entries = shown.map(({ l, keys }) => messageOf(embedOf(l, cfg), keys));
+  const messages = [messageOf(headerEmbed(stats, sources, cfg, now, testRun)), ...entries];
   if (stats.fresh === 0 && !cfg.postWhenEmpty) messages.length = 0;
   for (const m of messages) {
     const problems = validatePayload(m.payload);
@@ -786,21 +865,108 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
   return { items: messages.map((json) => ({ json })), warnings, stats };
 }
 
+const accepted = (r) => !!r && r.statusCode >= 200 && r.statusCode < 300;
+
 function commit(messages, results, staticData, now, cfg) {
   staticData.seen = staticData.seen || {};
+  staticData.posts = staticData.posts || {};
   let sent = 0;
   let failed = 0;
   messages.forEach((m, i) => {
     const r = results[i];
-    if (r && r.statusCode >= 200 && r.statusCode < 300) {
-      sent++;
-      for (const k of m.keys || []) staticData.seen[k] = now.getTime();
-    } else {
-      failed++;
-    }
+    if (!accepted(r)) { failed++; return; }
+    sent++;
+    const keys = m.keys || [];
+    for (const k of keys) staticData.seen[k] = now.getTime();
+    const id = keys.length ? messageIdOf(r.body) : null;
+    if (id) staticData.posts[id] = { at: now.getTime(), keys };
   });
   pruneSeen(staticData.seen, now, cfg);
+  prunePosts(staticData, now, cfg);
   if (staticData.geocache) pruneGeocache(staticData.geocache, now, cfg);
+  return { sent, failed };
+}
+
+// ---- favourites ----
+// A thumbs-up on a flat in the digest channel copies it to the favourites channel, once per flat.
+// staticData.posts: message id -> { at, keys } of the posted flats; staticData.favourites: listing key -> time forwarded.
+
+const parseMessage = (body) => {
+  try {
+    const m = typeof body === 'string' ? JSON.parse(body) : body;
+    return m && typeof m === 'object' ? m : null;
+  } catch {
+    return null;
+  }
+};
+function messageIdOf(body) {
+  const m = parseMessage(body);
+  return m && /^\d+$/.test(m.id || '') ? m.id : null;
+}
+
+function prunePosts(staticData, now, cfg) {
+  const { posts = {}, favourites = {} } = staticData;
+  for (const [id, p] of Object.entries(posts)) if (now.getTime() - p.at > cfg.favourites.days * DAY_MS) delete posts[id];
+  for (const [k, t] of Object.entries(favourites)) if (now.getTime() - t > cfg.retentionDays * DAY_MS) delete favourites[k];
+}
+
+const isForwarded = (staticData, post) => post.keys.some((k) => (staticData.favourites || {})[k]);
+
+// Which messages to look at in this run: new ones every time, older ones in turn (each every olderEveryRuns runs).
+function messagesToCheck(staticData, now, cfg) {
+  const f = cfg.favourites;
+  const turn = Math.floor(now.getTime() / (f.everyMinutes * 60000)) % f.olderEveryRuns;
+  return Object.entries(staticData.posts || {}).filter(([id, p]) => {
+    const age = now.getTime() - p.at;
+    if (age > f.days * DAY_MS || isForwarded(staticData, p)) return false;
+    // the upper bits of a Discord id are its creation time in ms: spreads the messages evenly over the turns
+    return age <= f.freshDays * DAY_MS || Number((BigInt(id) >> 22n) % BigInt(f.olderEveryRuns)) === turn;
+  }).map(([id]) => ({ id }));
+}
+
+// 👍 in every skin tone; custom emoji have an id
+const isThumbsUp = (r) => !!r && !!r.emoji && !r.emoji.id && r.count > 0 && /^\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?$/u.test(r.emoji.name || '');
+
+// Discord adds fields to a stored embed (type, proxy_url, ...): keep only what can be posted
+function copyEmbed(e) {
+  const out = {};
+  for (const k of ['title', 'description', 'url', 'color']) if (e[k] !== undefined && e[k] !== null) out[k] = e[k];
+  out.fields = (e.fields || []).map(({ name, value, inline }) => ({ name, value, inline: !!inline }));
+  if (e.footer && e.footer.text) out.footer = { text: e.footer.text };
+  if (e.thumbnail && isHttpUrl(e.thumbnail.url)) out.thumbnail = { url: e.thumbnail.url };
+  return out;
+}
+
+function pickFavourites(checks, results, staticData) {
+  const stats = { checked: checks.length, readable: 0, gone: [], failed: {} };
+  const items = [];
+  const taken = new Set();
+  checks.forEach(({ id }, i) => {
+    const r = results[i] || {};
+    const post = (staticData.posts || {})[id];
+    if (!post) return;
+    if (r.statusCode === 404) { stats.gone.push(id); return; } // message deleted
+    const m = r.statusCode === 200 ? parseMessage(r.body) : null;
+    if (!m) { const why = r.statusCode || 'error'; stats.failed[why] = (stats.failed[why] || 0) + 1; return; } // next run tries again
+    stats.readable++;
+    if (!(m.reactions || []).some(isThumbsUp) || !(m.embeds || []).length) return;
+    if (isForwarded(staticData, post) || post.keys.some((k) => taken.has(k))) return;
+    post.keys.forEach((k) => taken.add(k));
+    items.push({ payload: { embeds: [copyEmbed(m.embeds[0])], allowed_mentions: { parse: [] } }, keys: post.keys });
+  });
+  return { items, stats };
+}
+
+// only what Discord accepted counts as forwarded; the rest is tried again by the next run
+function commitFavourites(messages, results, staticData, now) {
+  let sent = 0;
+  let failed = 0;
+  messages.forEach((m, i) => {
+    if (!accepted(results[i])) { failed++; return; }
+    sent++;
+    staticData.favourites = staticData.favourites || {};
+    for (const k of m.keys) staticData.favourites[k] = now.getTime();
+  });
   return { sent, failed };
 }
 
@@ -808,6 +974,6 @@ if (typeof module !== 'undefined') {
   module.exports = {
     parseNumber, haversineKm, detectFeatures, listing, stripTags, decodeEntities, absUrl, PARSERS,
     buildRequests, collect, geocodeRequests, applyGeocodes, zoneOf, onMainStreet, rejectReason, scoreOf, enrich,
-    evaluate, commit, embedOf, packMessages, validatePayload, fingerprintsOf, STREET_RE, LIMITS,
+    evaluate, commit, CRITERIA, COLORS, rate, rankOf, compareListings, embedOf, messagesToCheck, isThumbsUp, pickFavourites, commitFavourites, validatePayload, fingerprintsOf, STREET_RE, LIMITS,
   };
 }

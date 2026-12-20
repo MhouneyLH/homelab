@@ -11,6 +11,15 @@ const CONFIG = {
   userAgent: 'homelab-apartment-hunt/1.0', // for Nominatim (its usage policy wants an identifying agent)
   browserUserAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
 
+  // A thumbs-up on a flat copies it to the favourites channel. Polled, because webhooks get no reaction events.
+  // Keep the hours clear of the digest (07:30): both runs save the same static data, the later one would win.
+  favourites: {
+    cron: '*/10 8-23 * * *',
+    everyMinutes: 10, // same as in cron
+    days: 14, // reactions on older messages are ignored
+    freshDays: 2, olderEveryRuns: 12, // messages older than 2 days are read every 12th run (2 h)
+  },
+
   filter: {
     postcodes: ['4020', '4040'], // 4020 Linz south of the Danube, 4040 Urfahr; add '4030' for Ebelsberg/Kleinmünchen/Pichling
     minArea: 45, maxArea: 65,
@@ -22,6 +31,13 @@ const CONFIG = {
     excludeMietkauf: false, // Mietkauf is flagged, not dropped
     excludeTemporary: false, // befristet is flagged and scored lower, not dropped
     heatingPerM2: 1.7, // when a portal gives only the rent incl. heating (ImmoScout24): Gesamtmiete ≈ that - area x this
+  },
+
+  // The criteria behind the colours (list: CRITERIA in apartment-hunt-eval.js). Limits not set here come from filter
+  // (targetRent, area, rooms) and score (zoneNearKm).
+  criteria: {
+    maxPricePerM2: 14, // where the score still gives half of the €/m² points
+    redFrom: 3, // this many missing criteria make a flat red
   },
 
   // Points add up to at most 100.
