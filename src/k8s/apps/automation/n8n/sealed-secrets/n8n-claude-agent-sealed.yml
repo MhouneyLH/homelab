@@ -1,0 +1,25 @@
+---
+# Claude agent dispatcher (workflow and docs in EduSim platform-ops: apps/n8n, docs/n8n.md), injected into n8n as env vars
+# (main.extraSecretNamesForEnvFrom in ../values.yml):
+#   CLAUDE_AGENT_DISPATCH_GITHUB_TOKEN  fine-grained GitHub token (Issues and Pull requests read/write), expires 2027-12-19
+#   CLAUDE_AGENT_DISCORD_WEBHOOK_URL    Discord webhook of the channel #agent
+# Both values are in Bitwarden, "[INFRA] claude-agent". Rotate one key (value.txt holds only the value), sealed offline:
+#   tr -d '\r\n' < value.txt | kubeseal --raw --cert homelab-lucas-sealed-secrets.pem \
+#     --namespace automation --name n8n-claude-agent --from-file=/dev/stdin
+# A changed Secret does not restart n8n: kubectl -n automation rollout restart deploy/n8n
+# Wave -1: ArgoCD waits until the Secret is unsealed before it rolls the n8n Deployment (envFrom of a missing Secret blocks the pod).
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: n8n-claude-agent
+  namespace: automation
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  encryptedData:
+    CLAUDE_AGENT_DISCORD_WEBHOOK_URL: AgC62mP5Bq1KucWAPF0xyLwAXUFN3c6laAn5UeEQsbxIjquepR+Z6xClmy6tdGSBVgCdd1a0qDxKqtHkSZT7efP8FFvg2nnnm8olB5GBCBZssW9hw8U0V15FDDITioRoj1v+i1eQadiqHpX0h9ccy/IySLSJsnp22tzTKThXgUJ52FIgePtbYLiBGwg/lduMCiGNyTPzw5et8YNU5GzcQWj+okq3DeID+InTWVL4axzN+BnKLK4vxE+sPU9QvFdkJjXy7U4iBkm0e4929bQgxyDrIKbAaTwvIn41T9ZX+GXlbEQT7ijPHcMNLjNw17q1nxmJKoes+/I/M8VQPQrI1pcKdkFUyFhUc7iDGawSF1x5OYbSuolIrQAtSrA3LN/0pVLw+N3z0c3wcKqV1beo85GprcLYx69SIHJBR7zPIJuBI0bK61NlbCRZ3IwImMoSeSlTJSXuE+R1cHb/v7wcCGFd0IHQxw6OxBpqyIC/802BzMXMIJuFChuC4VSa1RNTMkivmJt2IgS8K72pP9o3hQpTgXRs8vvVC4zbl8QMU7431ylmWCKq2RSNp772aqY927LYSBmkz8LmeXHv/vKo4qdoniBopQAraueCMqbqQ1wQ6PbVzw+qjeSoN17pAH7hQoTL/ELGR9wlpDDK5ypvzbLQCXYrC14GCARoXmYNEK6GrvfhCM4/gtUBM+q26981j/88NpBE8XDiWtXNPYbWEPodczr9LdJuxXkpSD/VR4R+CbuCppoD7I0kpYO1vpxNB8aLKYp1sGSFjPmg7dJpcQeYxWnFBA5bTlxJWKXiUkqQc+9qwKngrETDtqTMp4OnMd+z2PQFIY3nT+Se+SsA8NjTFqFyNulTlIeq
+    CLAUDE_AGENT_DISPATCH_GITHUB_TOKEN: AgB5p5r52Mo/4eo+yUWkkOV3iSYKYvjDr6H4oe+zKM7ce+qVR8UwUvkFEpGR0mmhzXN8yvJr2kx8Pr9ZB5m22bcVLqv0YHA/BAteDcPvQaAT3FsMEpnKz8HHXXfkOn1YDKEbmPA4YT2WeEnu6RJKTdgKOzToAweUCx7u3Grme+HJ2jDLOSP21xvtBYqhQAAJ11lVC/SrT9pC/3DO1tLxZwzdJzTK6nJqXpZhIsWd1iWBPllU63XUFozqDUkbxBLC6aYDJ+lNfhKmfWmPv71c91oYLT/MhFW0RJhiBPw/JCLJe580SX+xVkJ3QqJlTsTVcYmi6bwKolcEfxH3DE8D6mT8CojV+UtS1Cx94YnwyAfvDUfr3FhMOo6+KMybFcdNSQwo6j/BITb14bJiTYxKRl7qYuN9GJop6SDzKyeIKc/mv9gBL1ARDa455hwQm6k8NHSS1r+7zL6rtrrMuLNlKn4Ai+TBjJrKJLg6gHQE5liaogcK/PknueP3T3fp7xGArw25WJVUlq7rNqZNde+qOBg+DK+LAu3+IBla5gvN3jMXK6vpxBJBEABoen7kKSYeLfURyyk96VvCXQCHTsvoRaew4bFDVXmYVe7/4L8fyGgNK+1jphIHdWz2OQDK78dUAmYwOIhAdpLIsTf7XqmR3ox3dVbtP0mUomTnMITgpAAhEE9BMMd4OqnoDtFrjJbQxRdBtxnwjinKjTydHVcffsij9FtcpTMLpaIFdq+n9WSfgWJrE56keRSWpuqH9ihnZlkQvDTtZdyiqN1M1ctT+I1PH+JXDRssthUExN8YF9ErR1Y18zHKrJpchNQ5AKQ=
+  template:
+    metadata:
+      name: n8n-claude-agent
+      namespace: automation
