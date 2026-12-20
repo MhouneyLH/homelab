@@ -92,7 +92,7 @@ are stored in the workflow static data. Static data is saved only by production 
   unless the text names an area.
 - **Order:** green, yellow, red. Inside a colour by "Gesamt": 40 % €/m² (11 €/m² or less = 100 points, 17 or more = 0),
   40 % the score below, 20 % for a move-in close to the target. Flats without a price or size come last in their colour.
-- Outdoor space, lift, distance to Hbf, a busy street, Provision and befristet change the score, not the colour.
+- Outdoor space, distance to Hbf, a busy street, Provision and befristet change the score, not the colour.
 
 ## Move-in
 
