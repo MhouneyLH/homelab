@@ -11,7 +11,7 @@
 // Evaluate never marks listings as seen; Commit does, only for messages Discord accepted, so a failed post is
 // retried by the next run and nothing is posted twice.
 
-const LIMITS = { embeds: 10, content: 2000, title: 256, description: 1000, field: 1000, fields: 25 };
+const LIMITS = { embeds: 10, top: 2000, content: 2000, title: 256, description: 1000, field: 1000, fields: 25 };
 const DAY_MS = 24 * 3600 * 1000;
 const COLORS = { green: 0x2e7d32, yellow: 0xfbc02d, red: 0xc62828, info: 0x455a64, warn: 0xe65100 };
 
@@ -90,7 +90,8 @@ function detectFeatures(text) {
   const outdoorKinds = NO_OUTDOOR.test(t) ? [] : OUTDOOR_PATTERNS.filter(([, re]) => re.test(t)).map(([k]) => k);
   return {
     outdoorKinds,
-    lift: /(personen)?(lift|aufzug)\b(?!\s*:\s*nein)/i.test(t) && !/(kein|ohne)\s+(lift|aufzug)/i.test(t),
+    // true, false ("ohne Lift") or null: most listings say nothing
+    lift: /\b(kein\w*|ohne)\s+(personen)?(lift|aufzug)|(lift|aufzug)\s*:\s*nein/i.test(t) ? false : /(lift|aufzug)\b|\bliftstock/i.test(t) ? true : null,
     modern: /(erstbezug|neubau|neuwertig|(?<!un|nicht )(saniert|renoviert)|niedrigenergie|passivhaus|fu(ss|ß)bodenheizung)/i.test(t),
     mietkauf: /miet\s*-?\s*kauf|kaufoption|eigentumsoption/i.test(t),
     temporary: /befristet/i.test(t) && !/unbefristet/i.test(t),
@@ -197,7 +198,7 @@ PARSERS.immoscout = (body) => {
     const loc = h.location || {};
     const fuzzy = loc.type === 'CIRCLE' && loc.radius > 150; // hidden address: the point is only roughly right
     return listing({
-      id: String(h.exposeId), title: h.headline || null, url: (h.links && h.links.absoluteURL) || `https://www.immobilienscout24.at/expose/${h.exposeId}`,
+      id: String(h.exposeId), title: h.headline ? decodeEntities(h.headline) : null, url: (h.links && h.links.absoluteURL) || `https://www.immobilienscout24.at/expose/${h.exposeId}`,
       provider: (h.realtorContact && h.realtorContact.company) || null,
       kind: h.isPrivate ? 'privat' : badges.includes('COOPERATIVE_HOUSING') || badges.includes('SOCIAL_HOUSING') || h.isSocialHousing ? 'gemeinnuetzig' : null,
       street, plz: (addr.match(/\b(\d{4})\b/) || [])[1] || null, city: (addr.match(/\d{4}\s+(.+)$/) || [])[1] || null,
@@ -469,7 +470,8 @@ function pruneGeocache(cache, now, cfg) {
 function zoneOf(l, cfg) {
   if (l.lat === null) {
     const text = fold([l.district, l.street, l.title].join(' '));
-    const z = cfg.zones.find((zone) => (zone.keywords || []).some((k) => text.includes(fold(k))));
+    const z = cfg.zones.find((zone) => (zone.keywords || []).some((k) => text.includes(fold(k)))
+      || (zone.textPattern && new RegExp(zone.textPattern).test(fold(l.text))));
     return z ? { name: z.name, inside: true, km: null, byKeyword: true } : null;
   }
   let best = null;
@@ -491,6 +493,8 @@ function onMainStreet(l, cfg) {
 
 // ---- filter and score ----
 
+const isLargeOneRoom = (l, cfg) => l.rooms !== null && l.rooms < cfg.filter.minRooms && l.areaM2 !== null && l.areaM2 >= cfg.filter.oneRoomMinArea;
+
 // Why a listing is dropped; null when it is kept.
 function rejectReason(l, cfg) {
   const f = cfg.filter;
@@ -501,7 +505,7 @@ function rejectReason(l, cfg) {
   const lenient = l.kind === 'gemeinnuetzig' && (l.indexOnly || l.areaM2 === null);
   if (l.areaM2 === null && !lenient) return 'no area';
   if (l.areaM2 !== null && (l.areaM2 < f.minArea || l.areaM2 > f.maxArea)) return 'area ' + l.areaM2;
-  if (l.rooms !== null && l.rooms < f.minRooms) return 'rooms ' + l.rooms;
+  if (l.rooms !== null && l.rooms < f.minRooms && !isLargeOneRoom(l, cfg)) return 'rooms ' + l.rooms;
   const price = l.rentTotal !== null ? l.rentTotal : l.rentNet;
   if (price === null) return lenient ? null : 'no price';
   if (price > f.maxRent) return 'rent ' + price;
@@ -525,7 +529,7 @@ function scoreOf(l, cfg) {
   if (zone && zone.inside) add(s.zone, 'zone ' + zone.name);
   else if (zone && zone.edge !== undefined && zone.edge <= s.zoneNearKm) add(s.zone / 2, 'near ' + zone.name);
   if (l.outdoorKinds && l.outdoorKinds.length) add(s.outdoor, l.outdoorKinds.join('/'));
-  if (l.rooms !== null && l.rooms >= 2) add(s.rooms, 'rooms');
+  if (l.rooms !== null && (l.rooms >= 2 || isLargeOneRoom(l, cfg))) add(s.rooms, 'rooms');
   if (l.modern) add(s.modern, 'modern');
   if (l.lift) add(s.lift, 'lift');
   if (l.hbfKm !== null && l.hbfKm !== undefined && l.hbfKm <= s.hbfNearKm) add(s.hbf, 'near Hbf');
@@ -535,6 +539,100 @@ function scoreOf(l, cfg) {
   if (l.temporary) add(-s.temporaryPenalty, 'befristet');
   const total = Math.max(0, Math.min(100, parts.reduce((a, [p]) => a + p, 0)));
   return { score: total, parts };
+}
+
+// ---- move-in ----
+// Never a guess: what cannot be placed ("nach Vereinbarung", a month without a year, only "2027") stays unknown.
+
+const MONTHS = ['januar|jänner|jaenner|jan', 'februar|feber|feb', 'märz|maerz|mär|mrz', 'april|apr', 'mai', 'juni|jun', 'juli|jul',
+  'august|aug', 'september|sept|sep', 'oktober|okt', 'november|nov', 'dezember|dez'];
+const MONTH_NAMES = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const SEASONS = { frühjahr: [2, 4], frühling: [2, 4], sommer: [5, 7], herbst: [8, 10] }; // month indexes
+const monthIndex = (year, month) => year * 12 + month; // month 0-11
+const monthName = (index) => `${MONTH_NAMES[index % 12]} ${Math.floor(index / 12)}`;
+
+const DATE_SOURCE = [
+  '\\d{4}-\\d{2}-\\d{2}', // 2026-04-01
+  '\\d{1,2}\\.\\s?\\d{1,2}\\.\\s?(?:20)?\\d{2}(?!\\d)', // 15.01.2027, 1.3.27
+  `(?:\\d{1,2}\\.\\s*)?(?:${MONTHS.join('|')})\\.?\\s+20\\d{2}`, // 1. März 2027, Dezember 2026
+  '(?:q[1-4]|[1-4]\\.\\s*quartal)[\\s/]*20\\d{2}', // Q3 2027, 3. Quartal 2027
+  '(?:frühjahr|frühling|sommer|herbst)\\s+20\\d{2}',
+  '20\\d{2}',
+].join('|');
+
+// -> { start, end } as month indexes, day when known; null when it is no date
+function parseMonths(text) {
+  const t = String(text).toLowerCase().trim();
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m && (m = t.match(/^(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2}|\d{4})$/))) m = [m[0], m[3].length === 2 ? '20' + m[3] : m[3], m[2], m[1]];
+  if (m) {
+    const [year, month, day] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+    return { start: monthIndex(year, month), end: monthIndex(year, month), day };
+  }
+  const year = Number((t.match(/20\d{2}$/) || [])[0]);
+  if (!year) return null;
+  const rest = t.slice(0, -4).trim();
+  if (!rest) return { start: monthIndex(year, 0), end: monthIndex(year, 11) };
+  if ((m = rest.match(/^q?([1-4])/)) && /q|quartal/.test(rest)) return { start: monthIndex(year, (m[1] - 1) * 3), end: monthIndex(year, (m[1] - 1) * 3 + 2) };
+  if (SEASONS[rest]) return { start: monthIndex(year, SEASONS[rest][0]), end: monthIndex(year, SEASONS[rest][1]) };
+  m = rest.match(/^(?:(\d{1,2})\.\s*)?(\D+?)\.?$/);
+  const month = m ? MONTHS.findIndex((names) => names.split('|').includes(m[2])) : -1;
+  return month === -1 ? null : { start: monthIndex(year, month), end: monthIndex(year, month), day: m[1] ? Number(m[1]) : undefined };
+}
+
+const FREE = '(?:verfügbar|frei|beziehbar|bezugsfertig|bezugsbereit|bezug|bezugstermin|einzug|vermietbar|mietbeginn|übergabe|fertigstellung)';
+const FILLER = '(?:\\s|:|,|\\(|ist|wird|ab|am|im|zum|mit|ca\\.?|voraussichtlich|erst|frühestens|anfang|mitte|ende)';
+const FREE_THEN_DATE = new RegExp(`(?<![a-zäöüß])${FREE}${FILLER}{1,8}(${DATE_SOURCE})`, 'i');
+const DATE_THEN_FREE = new RegExp(`(?<![a-zäöüß])ab\\s+(?:dem\\s+)?(${DATE_SOURCE})\\s+(?:wieder\\s+|bezugs)?(?:${FREE}|fertig|zu\\s+(?:vermieten|beziehen|mieten))`, 'i');
+const AT_ONCE = /(?<![a-zäöüß])(?<!nicht )(?<!nicht ab )(?:ab\s+sofort|sofort\s+(?:verfügbar|frei|beziehbar|bezugsfertig|bezug))/i;
+
+// What a listing says about its availability: the field of the source (availableFrom), else title and text.
+// -> { now: true } | { start, end, day } | { text } (said something without a usable date) | null (says nothing)
+function availabilityOf(l, current) {
+  const field = clip(l.availableFrom, 60);
+  if (field) {
+    if (/^(?:ab\s+)?sofort\b/i.test(field)) return { now: true };
+    const m = field.match(new RegExp(`(${DATE_SOURCE})`, 'i'));
+    return (m && parseMonths(m[1])) || { text: field };
+  }
+  const text = [l.title, l.text].filter(Boolean).join(' . ');
+  const m = text.match(FREE_THEN_DATE) || text.match(DATE_THEN_FREE);
+  const date = m && parseMonths(m[1]);
+  // "Fertigstellung 2014" is the age of the house; only a completion still to come is a move-in date
+  if (date && !(/^fertigstellung/i.test(m[0]) && date.end < current)) return date;
+  return AT_ONCE.test(text) ? { now: true } : null;
+}
+
+const MOVE_IN = {
+  near: { icon: '🎯', label: 'nah dran' },
+  early: { icon: '⏪', label: 'früher frei' },
+  now: { icon: '⚡', label: 'sofort frei' },
+  late: { icon: '⏩', label: 'später frei' },
+  unknown: { icon: '❔', label: 'unbekannt' },
+};
+
+const targetMonth = (cfg) => { const [y, m] = cfg.moveIn.target.split('-').map(Number); return monthIndex(y, m - 1); };
+const monthsText = (n) => `${n} ${n === 1 ? 'Monat' : 'Monate'}`;
+
+// kind: key of MOVE_IN; text: shown on the flat
+function moveInOf(l, cfg, now) {
+  const target = targetMonth(cfg);
+  const today = now.toLocaleDateString('sv-SE', { timeZone: cfg.timezone }).split('-').map(Number);
+  const current = monthIndex(today[0], today[1] - 1);
+  const a = availabilityOf(l, current);
+  const wait = (from) => `${monthsText(target - from)} vor ${monthName(target)}`;
+  if (!a) return { kind: 'unknown', text: 'unbekannt' };
+  if (a.text) return { kind: 'unknown', text: `${a.text} (kein genaues Datum)` };
+  const past = !a.now && (a.end < current || (a.end === current && a.day !== undefined && a.day <= today[2]));
+  if (a.now || past) return { kind: 'now', text: target > current ? `sofort · ${wait(current)}` : 'sofort' };
+  const first = target - cfg.moveIn.monthsBefore;
+  const last = target + cfg.moveIn.monthsAfter;
+  const when = a.day ? `${a.day}. ${monthName(a.start)}` : a.start === a.end ? monthName(a.start) : a.end - a.start === 11 ? String(Math.floor(a.start / 12)) : `${monthName(a.start)} bis ${monthName(a.end)}`;
+  if (a.start >= first && a.end <= last) return { kind: 'near', text: `${when} · passt zu ${monthName(target)}` };
+  if (a.end < first) return { kind: 'early', text: `${when} · ${wait(a.end)}` };
+  if (a.start > last) return { kind: 'late', text: `${when} · ${monthsText(a.start - target)} nach ${monthName(target)}` };
+  return { kind: 'unknown', text: `${when} (kein genaues Datum)` };
 }
 
 // ---- criteria and colour ----
@@ -550,9 +648,12 @@ const CRITERIA = [
   { name: (cfg) => `bis ${num(cfg.criteria.maxPricePerM2)} €/m²`, test: (l, cfg) => atMost(perM2Of(l), cfg.criteria.maxPricePerM2, l) },
   { name: (cfg) => `Wunschlage (höchstens ${num(cfg.score.zoneNearKm)} km daneben)`, short: 'Wunschlage', test: (l, cfg) => inWantedArea(l, cfg) },
   { name: (cfg) => `${cfg.filter.minArea}-${cfg.filter.maxArea} m²`, test: (l, cfg) => (l.areaM2 === null ? null : l.areaM2 >= cfg.filter.minArea && l.areaM2 <= cfg.filter.maxArea) },
-  { name: (cfg) => `ab ${cfg.filter.minRooms} Zimmern`, test: (l, cfg) => (l.rooms === null ? null : l.rooms >= cfg.filter.minRooms) },
+  { name: (cfg) => `ab ${cfg.filter.minRooms} Zimmern (oder 1 Zimmer ab ${cfg.filter.oneRoomMinArea} m²)`, short: 'Zimmer', test: (l, cfg) => (l.rooms === null ? null : l.rooms >= cfg.filter.minRooms || isLargeOneRoom(l, cfg)) },
   { name: () => 'modern oder saniert', test: (l) => (l.modern ? true : null) }, // listings never say "not modern"
+  // Most listings do not mention a lift at all. Unknown is named on the flat, but green stays possible.
+  { name: () => 'Lift (außer im Erdgeschoss)', short: 'Lift', unknownIsFine: true, test: (l) => (isGroundFloor(l) ? true : l.lift) },
 ];
+const isGroundFloor = (l) => /^(0|eg|erdgescho(ss|ß)|parterre)\b/i.test(String(l.floor === null ? '' : l.floor).trim());
 const atMost = (value, limit, l) => (value === null ? null : value > limit ? false : l.rentTotal !== null ? true : null);
 const inWantedArea = (l, cfg) => {
   if (!l.zone) return null; // no coordinates and no known district
@@ -560,23 +661,31 @@ const inWantedArea = (l, cfg) => {
 };
 
 const LEVELS = ['green', 'yellow', 'red'];
+const GROUPS = {
+  green: { icon: '🟢', label: () => 'Alles erfüllt' },
+  yellow: { icon: '🟡', label: (cfg) => `1-${cfg.criteria.redFrom - 1} fehlen oder unbekannt` },
+  red: { icon: '🔴', label: (cfg) => `${cfg.criteria.redFrom} oder mehr fehlen` },
+};
 
-// green: everything met; red: at least redFrom criteria missing; yellow: the rest. Something unknown prevents green, but
-// is not counted as missing, so it never makes a flat red.
+// green: everything met; red: at least redFrom criteria missing; yellow: the rest. Something unknown prevents green
+// (except the lift), but is not counted as missing, so it never makes a flat red.
 function rate(l, cfg) {
-  const results = CRITERIA.map((c) => ({ name: c.short || c.name(cfg), result: c.test(l, cfg) }));
+  const results = CRITERIA.map((c) => ({ name: c.short || c.name(cfg), result: c.test(l, cfg), unknownIsFine: c.unknownIsFine }));
   const missing = results.filter((r) => r.result === false).map((r) => r.name);
   const unknown = results.filter((r) => r.result === null).map((r) => r.name);
-  const level = missing.length >= cfg.criteria.redFrom ? 'red' : missing.length || unknown.length ? 'yellow' : 'green';
+  const level = missing.length >= cfg.criteria.redFrom ? 'red' : missing.length || results.some((r) => r.result === null && !r.unknownIsFine) ? 'yellow' : 'green';
   return { level, missing, unknown };
 }
 
-// Order inside a colour: half €/m² (0-100 points between badPricePerM2 and goodPricePerM2), half the fit score.
+// Order inside a colour: €/m² (0-100 points between badPricePerM2 and goodPricePerM2) and the fit score in equal parts,
+// plus a fixed share for a move-in close to the target month. Everything else about the move-in changes nothing.
 function rankOf(l, cfg) {
   const perM2 = perM2Of(l);
   if (perM2 === null) return null;
   const { goodPricePerM2: good, badPricePerM2: bad } = cfg.score;
-  return Math.round((100 * Math.max(0, Math.min(1, (bad - perM2) / (bad - good))) + l.score) / 2);
+  const fit = (100 * Math.max(0, Math.min(1, (bad - perM2) / (bad - good))) + l.score) / 2;
+  const { weight } = cfg.moveIn;
+  return Math.round((1 - weight) * fit + (l.moveIn.kind === 'near' ? 100 * weight : 0));
 }
 
 // green, yellow, red; then the best rank; without a price or size last in the colour; then the cheaper €/m²
@@ -584,11 +693,14 @@ function compareListings(a, b) {
   return LEVELS.indexOf(a.rating.level) - LEVELS.indexOf(b.rating.level)
     || (a.rank === null) - (b.rank === null)
     || b.rank - a.rank
+    || (b.moveIn.kind === 'near') - (a.moveIn.kind === 'near')
     || perM2Of(a) - perM2Of(b)
     || b.score - a.score;
 }
 
-function enrich(l, cfg) {
+function enrich(l, cfg, now = new Date()) {
+  const onPoint = (p) => Math.abs(l.lat - p.lat) < 0.0001 && Math.abs(l.lon - p.lon) < 0.0001;
+  if (l.lat !== null && cfg.postcodePoints.some(onPoint)) { l.lat = null; l.lon = null; }
   l.zone = zoneOf(l, cfg);
   l.hbfKm = l.lat !== null ? haversineKm(l, cfg.hbf) : null;
   l.mainStreet = onMainStreet(l, cfg);
@@ -596,6 +708,7 @@ function enrich(l, cfg) {
   l.score = score;
   l.scoreParts = parts;
   l.rating = rate(l, cfg);
+  l.moveIn = moveInOf(l, cfg, now);
   l.rank = rankOf(l, cfg);
   return l;
 }
@@ -690,11 +803,21 @@ function collect(requests, responses, cfg) {
 const eur = (n) => (n === null || n === undefined ? '?' : '€ ' + Math.round(n).toLocaleString('de-AT'));
 const yesNo = (v) => (v === true ? 'ja' : v === false ? 'nein' : '?');
 
+const whereOf = (l) => (l.zone && l.zone.inside ? l.zone.name : { 4020: 'Linz', 4030: 'Linz-Süd', 4040: 'Urfahr' }[l.plz] || 'Linz');
+const perM2Text = (l) => (perM2Of(l) === null ? '?' : perM2Of(l).toFixed(2).replace('.', ','));
+
+// rooms first: "2 Zi · 55 m² · € 618 · 11,22 €/m² · Linz"
+function titleOf(l) {
+  const price = rentOf(l);
+  if (price === null && !l.areaM2) return clip(`${l.provider || l.sourceLabel}: ${l.title || 'neue Wohnung'}`, LIMITS.title);
+  const rooms = l.rooms === null ? '? Zi' : l.rooms < 2 ? `${num(l.rooms)} Zi (groß)` : `${num(l.rooms)} Zi`; // fewer than 2 only pass the filter when large
+  return clip([rooms, `${l.areaM2 ? Math.round(l.areaM2) : '?'} m²`, `${l.rentEstimated ? '≈ ' : ''}${eur(price)}`, `${perM2Text(l)} €/m²`, whereOf(l)].join(' · '), LIMITS.title);
+}
+
 function embedOf(l, cfg) {
   const price = rentOf(l);
-  const perM2 = perM2Of(l) === null ? '?' : perM2Of(l).toFixed(2).replace('.', ',');
-  const where = l.zone && l.zone.inside ? l.zone.name : ({ 4020: 'Linz', 4030: 'Linz-Süd', 4040: 'Urfahr' }[l.plz] || 'Linz');
-  const title = price === null && !l.areaM2 ? clip(`${l.provider || l.sourceLabel}: ${l.title || 'neue Wohnung'}`, LIMITS.title) : clip(`${l.rentEstimated ? '≈ ' : ''}${eur(price)} · ${l.areaM2 ? Math.round(l.areaM2) : '?'} m² · ${perM2} €/m² · ${l.rooms !== null ? l.rooms + ' Zi' : '? Zi'} · ${where}`, LIMITS.title);
+  const perM2 = perM2Text(l);
+  const title = titleOf(l);
   const priceLine = l.rentEstimated
     ? `≈ ${eur(l.rentTotal)} gesamt (geschätzt aus ${eur(l.rentWarm)} inkl. Heizung)`
     : l.rentTotal !== null
@@ -708,15 +831,16 @@ function embedOf(l, cfg) {
     l.mainStreet ? `⚠ ${l.mainStreet} (Hauptstraße)` : null,
   ].filter(Boolean).join(' · ');
   const flags = [l.mietkauf ? 'Mietkauf' : null, l.temporary ? 'befristet' : null, l.modern ? 'modern/saniert' : null,
-    l.lift ? 'Lift' : null, l.floor !== null ? `Stock: ${l.floor}` : null, l.availableFrom ? `frei ab ${l.availableFrom}` : null].filter(Boolean).join(' · ');
+    l.lift ? 'Lift' : l.lift === false ? 'kein Lift' : null, l.floor !== null ? `Stock: ${l.floor}` : null].filter(Boolean).join(' · ');
   const fields = [
+    { name: 'Bezug ab', value: clip(`${MOVE_IN[l.moveIn.kind].icon} ${l.moveIn.text}`, LIMITS.field), inline: false },
     { name: 'Miete', value: clip(`${priceLine} · ${perM2} €/m²`, LIMITS.field), inline: false },
     { name: 'Einmalig', value: clip(once, LIMITS.field), inline: true },
     { name: 'Freifläche', value: clip(l.outdoorKinds && l.outdoorKinds.length ? l.outdoorKinds.join(', ') : 'keine erwähnt', LIMITS.field), inline: true },
     { name: 'Lage', value: clip(loc || '?', LIMITS.field), inline: false },
   ];
   const { level, missing, unknown } = l.rating;
-  if (level !== 'green') {
+  if (missing.length || unknown.length) {
     const open = [missing.length ? `Fehlt: ${missing.join(', ')}` : '', unknown.length ? `Unbekannt: ${unknown.join(', ')}` : ''];
     fields.push({ name: 'Kriterien', value: clipLines(open, LIMITS.field), inline: false });
   }
@@ -754,36 +878,45 @@ function validatePayload(p) {
 
 // One message per flat, so a reaction on a message belongs to one flat. Only the overview makes a notification sound.
 const SUPPRESS_NOTIFICATIONS = 1 << 12;
-const messageOf = (embed, keys = []) => ({
-  payload: { embeds: [embed], allowed_mentions: { parse: [] }, ...(keys.length ? { flags: SUPPRESS_NOTIFICATIONS } : {}) },
+const messageOf = (embeds, keys = [], heading = '') => ({
+  payload: { ...(heading ? { content: heading } : {}), embeds, allowed_mentions: { parse: [] }, ...(keys.length ? { flags: SUPPRESS_NOTIFICATIONS } : {}) },
   keys,
 });
 
-function headerEmbed(stats, sources, cfg, now, testRun) {
+// First message: the numbers, the best flats with links, how it is sorted
+function overviewEmbeds(stats, sources, top, cfg, now, testRun) {
   const day = now.toLocaleDateString('de-AT', { timeZone: cfg.timezone, day: '2-digit', month: '2-digit', year: 'numeric' });
   const srcLines = Object.values(sources).map((s) => `${s.failed && !s.ok ? '❌' : s.failed ? '⚠️' : '✅'} ${s.label}: ${s.found}${s.error ? ' (' + s.error + ')' : ''}`);
   const desc = stats.fresh > 0
     ? `${stats.fresh} neue passende Wohnung${stats.fresh === 1 ? '' : 'en'}${stats.shown < stats.fresh ? ` (die besten ${stats.shown} hier, Rest morgen)` : ''}.`
     : 'Keine neuen passenden Wohnungen heute.';
-  const { redFrom } = cfg.criteria;
-  const count = (level) => `${stats.levels[level].fresh} (${stats.levels[level].shown})`;
-  const colourLines = [
-    `🟢 ${count('green')}: alle Kriterien erfüllt, ansehen lohnt sich`,
-    `🟡 ${count('yellow')}: 1-${redFrom - 1} fehlen oder etwas ist unbekannt`,
-    `🔴 ${count('red')}: ${redFrom} oder mehr fehlen`,
-  ];
-  return {
+  const colourLines = LEVELS.map((level) => `${GROUPS[level].icon} ${stats.levels[level].fresh} (${stats.levels[level].shown}): ${GROUPS[level].label(cfg)}${level === 'green' ? ', ansehen lohnt sich (Lift oft nicht angegeben)' : ''}`);
+  const share = Math.round(50 * (1 - cfg.moveIn.weight));
+  const target = targetMonth(cfg);
+  const moveInLines = Object.entries(MOVE_IN).map(([kind, { icon, label }]) => {
+    const range = kind === 'near' ? ` (${monthName(target - cfg.moveIn.monthsBefore)} bis ${monthName(target + cfg.moveIn.monthsAfter)})` : '';
+    return `${icon} ${stats.moveIn[kind].fresh} (${stats.moveIn[kind].shown}): ${label}${range}`;
+  });
+  // failed sources on their own line, the rest together
+  const okSources = srcLines.filter((x) => x.startsWith('✅'));
+  const sourceLines = [...srcLines.filter((x) => !x.startsWith('✅')), okSources.length ? `✅ ${okSources.map((x) => x.slice(2)).join(' · ')}` : ''];
+  const summary = {
     title: `Wohnungs-Digest Linz, ${day}`,
-    description: clipLines([
-      desc,
-      `Gescannt: ${stats.scanned} · passend: ${stats.matching} (schon gemeldet: ${stats.alreadySeen})`,
-      `Filter: ${cfg.filter.minArea}-${cfg.filter.maxArea} m², ab ${cfg.filter.minRooms} Zi, bis ${eur(cfg.filter.maxRent)} gesamt, Eigenmittel bis ${eur(cfg.filter.maxOwnFunds)}`,
-    ], LIMITS.description),
+    description: clipLines([desc, `Gescannt: ${stats.scanned} · passend: ${stats.matching} (schon gemeldet: ${stats.alreadySeen})`], LIMITS.description),
     color: Object.values(sources).some((s) => s.failed && !s.ok) ? COLORS.warn : COLORS.info,
     fields: [
+      { name: 'Gruppen (neu, davon hier gezeigt)', value: clipLines(colourLines, LIMITS.field), inline: false },
+      { name: `Bezug (Ziel: ${monthName(target)})`, value: clipLines(moveInLines, LIMITS.field), inline: false },
+      { name: 'Quellen', value: clipLines(sourceLines, LIMITS.field) || 'keine', inline: false },
+    ],
+  };
+  const legend = {
+    title: 'So wird sortiert',
+    color: COLORS.info,
+    fields: [
       { name: 'Kriterien', value: clipLines(CRITERIA.map((c) => `• ${c.name(cfg)}`), LIMITS.field), inline: false },
-      { name: 'Farben (neu, davon hier gezeigt)', value: clipLines(colourLines, LIMITS.field), inline: false },
-      { name: 'Reihenfolge', value: 'Erst Farbe, dann Gesamtpunkte: halb €/m², halb Score (Lage, Miete, Freifläche, Zustand, ...).', inline: false },
+      { name: 'Nicht dabei', value: `Über ${eur(cfg.filter.maxRent)} gesamt, über ${eur(cfg.filter.maxOwnFunds)} Eigenmittel, andere Größe oder Zimmerzahl.`, inline: false },
+      { name: 'Reihenfolge', value: `Erst Gruppe, dann Gesamtpunkte: ${share}% €/m², ${share}% Score (Lage, Miete, Freifläche, Zustand, ...), ${100 - 2 * share}% Bezug nah am Ziel.`, inline: false },
       {
         name: 'Favoriten',
         value: testRun
@@ -791,9 +924,21 @@ function headerEmbed(stats, sources, cfg, now, testRun) {
           : `👍 auf eine Wohnung kopiert sie in den Favoriten-Kanal (Prüfung alle ${cfg.favourites.everyMinutes} min, 8-24 Uhr).`,
         inline: false,
       },
-      { name: 'Quellen', value: clipLines(srcLines, LIMITS.field) || 'keine', inline: false },
     ],
   };
+  return [summary, ...(top.length ? [topEmbed(top)] : []), legend];
+}
+
+// The best flats with a link, one line each. A line that does not fit is left out, a link is never cut.
+function topEmbed(top) {
+  let text = '';
+  top.forEach((l, i) => {
+    const title = titleOf(l).replace(/[[\]]/g, '');
+    const name = isHttpUrl(l.url) ? `[${title}](${l.url.replace(/\(/g, '%28').replace(/\)/g, '%29')})` : title;
+    const line = `${i + 1}. ${GROUPS[l.rating.level].icon}${MOVE_IN[l.moveIn.kind].icon} ${name}\n`;
+    if (text.length + line.length <= LIMITS.top) text += line;
+  });
+  return { title: `Die besten ${top.length}`, description: text.trim(), color: COLORS[top[0].rating.level] };
 }
 
 // ---- evaluate and commit ----
@@ -810,7 +955,7 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
   for (const l of listings) {
     const why = rejectReason(l, cfg);
     if (why) { rejected[why.split(' ')[0]] = (rejected[why.split(' ')[0]] || 0) + 1; continue; }
-    matching.push(enrich(l, cfg));
+    matching.push(enrich(l, cfg, now));
   }
   matching.sort((a, b) => b.score - a.score);
 
@@ -829,8 +974,12 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
   const near = (a, b) => a.source !== b.source && a.plz === b.plz && a.areaM2 && b.areaM2 && Math.abs(a.areaM2 - b.areaM2) <= 1
     && a.lat !== null && b.lat !== null && haversineKm(a, b) <= 0.35
     && a.rentTotal !== null && b.rentTotal !== null && Math.abs(a.rentTotal - b.rentTotal) <= 0.12 * Math.max(a.rentTotal, b.rentTotal);
+  // or both portals carry the same long title for the same size (rents differ: one may include heating)
+  const sameTitle = (a, b) => a.source !== b.source && a.plz === b.plz && a.areaM2 && b.areaM2 && Math.abs(a.areaM2 - b.areaM2) <= 1
+    && fold(a.title).length >= 25 && fold(a.title) === fold(b.title)
+    && a.rentTotal !== null && b.rentTotal !== null && Math.abs(a.rentTotal - b.rentTotal) <= 0.25 * Math.max(a.rentTotal, b.rentTotal);
   for (let i = groups.length - 1; i > 0; i--) {
-    const j = groups.findIndex((g, k) => k < i && g.ls.some((a) => groups[i].ls.some((b) => near(a, b))));
+    const j = groups.findIndex((g, k) => k < i && g.ls.some((a) => groups[i].ls.some((b) => near(a, b) || sameTitle(a, b))));
     if (j === -1) continue;
     groups[j].ls.push(...groups[i].ls);
     for (const k of groups[i].keys) groups[j].keys.add(k);
@@ -846,6 +995,15 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
     const l = g.ls.reduce(better);
     const others = [...new Set(g.ls.map((x) => x.sourceLabel || x.source))].filter((x) => x !== (l.sourceLabel || l.source));
     if (others.length) l.alsoOn = others;
+    for (const x of g.ls) { // what only the other portal says
+      if (l.lift === null) l.lift = x.lift;
+      if (l.floor === null) l.floor = x.floor;
+      if (l.lat === null) { l.lat = x.lat; l.lon = x.lon; }
+      l.modern = l.modern || x.modern;
+    }
+    enrich(l, cfg, now);
+    const dated = l.moveIn.kind === 'unknown' && g.ls.find((x) => x.moveIn.kind !== 'unknown');
+    if (dated) { l.moveIn = dated.moveIn; l.rank = rankOf(l, cfg); } // the other portal says when it is free
     if (l.score < cfg.minScore) continue;
     fresh.push({ l, keys });
   }
@@ -853,10 +1011,19 @@ function evaluate(requests, responses, geoRequests, geoResponses, cfg, staticDat
   const shown = fresh.slice(0, cfg.maxPerDigest);
   const countLevel = (entries, level) => entries.filter(({ l }) => l.rating.level === level).length;
   const levels = Object.fromEntries(LEVELS.map((level) => [level, { fresh: countLevel(fresh, level), shown: countLevel(shown, level) }]));
-  const stats = { levels, scanned: listings.length, matching: groups.length, alreadySeen, fresh: fresh.length, shown: shown.length, rejected, failed: Object.values(sources).filter((s) => s.failed && !s.ok).length };
+  const countMoveIn = (entries, kind) => entries.filter(({ l }) => l.moveIn.kind === kind).length;
+  const moveIn = Object.fromEntries(Object.keys(MOVE_IN).map((kind) => [kind, { fresh: countMoveIn(fresh, kind), shown: countMoveIn(shown, kind) }]));
+  const stats = { levels, moveIn, scanned: listings.length, matching: groups.length, alreadySeen, fresh: fresh.length, shown: shown.length, rejected, failed: Object.values(sources).filter((s) => s.failed && !s.ok).length };
 
-  const entries = shown.map(({ l, keys }) => messageOf(embedOf(l, cfg), keys));
-  const messages = [messageOf(headerEmbed(stats, sources, cfg, now, testRun)), ...entries];
+  // the heading of a group is the text above its first flat: no extra message, and no empty groups
+  const entries = shown.map(({ l, keys }, i) => {
+    const { level } = l.rating;
+    const { icon, label } = GROUPS[level];
+    const first = i === 0 || shown[i - 1].l.rating.level !== level;
+    return messageOf([embedOf(l, cfg)], keys, first ? `## ${icon} ${label(cfg)} · ${levels[level].shown} von ${levels[level].fresh}` : '');
+  });
+  const top = shown.slice(0, cfg.topList).map(({ l }) => l);
+  const messages = [messageOf(overviewEmbeds(stats, sources, top, cfg, now, testRun)), ...entries];
   if (stats.fresh === 0 && !cfg.postWhenEmpty) messages.length = 0;
   for (const m of messages) {
     const problems = validatePayload(m.payload);
@@ -974,6 +1141,6 @@ if (typeof module !== 'undefined') {
   module.exports = {
     parseNumber, haversineKm, detectFeatures, listing, stripTags, decodeEntities, absUrl, PARSERS,
     buildRequests, collect, geocodeRequests, applyGeocodes, zoneOf, onMainStreet, rejectReason, scoreOf, enrich,
-    evaluate, commit, CRITERIA, COLORS, rate, rankOf, compareListings, embedOf, messagesToCheck, isThumbsUp, pickFavourites, commitFavourites, validatePayload, fingerprintsOf, STREET_RE, LIMITS,
+    evaluate, commit, CRITERIA, COLORS, rate, rankOf, moveInOf, compareListings, embedOf, titleOf, messagesToCheck, isThumbsUp, pickFavourites, commitFavourites, validatePayload, fingerprintsOf, STREET_RE, LIMITS,
   };
 }

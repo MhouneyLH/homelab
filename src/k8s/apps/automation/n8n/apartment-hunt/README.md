@@ -48,12 +48,17 @@ are stored in the workflow static data. Static data is saved only by production 
 
 ## Digest
 
-- The first message is the overview: counts, the criteria, what the colours mean with the number of flats per colour, and
-  one line per source (✅ ok, ❌ failed with the reason). A site that changes its HTML or blocks the request shows up here
-  instead of failing silently. The overview is posted even on days with nothing new (`postWhenEmpty`).
-- Then up to 25 new flats (`maxPerDigest`), see [Colours and order](#colours-and-order). The rest stays unseen and is
-  posted the next day. The first run therefore takes a few days to work through what is already online.
-- Each flat shows:
+- The first message is the overview:
+  - flats per group, per move-in marker, and the sources (✅ ok, ❌ failed with the reason). A site that changes its HTML or
+    blocks the request shows up here instead of failing silently
+  - the best 5 new flats with links (`topList`)
+  - the criteria and how the flats are sorted
+- It is posted even on days with nothing new (`postWhenEmpty`).
+- Then up to 25 new flats (`maxPerDigest`), one message each, in the groups green, yellow, red. The heading of a group is
+  the text above its first flat. The rest stays unseen and is posted the next day, so the first run takes a few days to
+  work through what is already online. See [Colours and order](#colours-and-order).
+- Each flat shows (title: rooms, size, Gesamtmiete, EUR/m², area):
+  - when it is free ("Bezug ab"), see [Move-in](#move-in)
   - the missing and unknown criteria (yellow and red)
   - Gesamtmiete and EUR/m²
   - one-off money: Eigenmittel, Kaution, Provision
@@ -61,8 +66,7 @@ are stored in the workflow static data. Static data is saved only by production 
   - area, or the distance to it
   - walking distance to Linz Hbf
   - a busy-street warning, and flags such as Mietkauf, befristet and Lift
-- The same flat on two portals is posted once, with "(auch …)". It is matched by postcode and area, by the exact rent, or
-  by being close with a similar rent.
+- The same flat on two portals is posted once, with "(auch …)". It is matched by postcode and area, by the exact rent, by being close with a similar rent, or by the same long title.
 
 ## Colours and order
 
@@ -77,13 +81,35 @@ are stored in the workflow static data. Static data is saved only by production 
   - up to 14 €/m² (`criteria.maxPricePerM2`)
   - in a wanted area, or at most 0.7 km outside it (`score.zoneNearKm`)
   - 45-65 m²
-  - at least 2 rooms
+  - at least 2 rooms, or 1 room from 48 m² (`filter.oneRoomMinArea`)
   - modern or renovated
+  - a lift, unless the flat is on the ground floor
 - **Unknown** means the listing does not say. It is named on the flat and prevents green, but does not count as missing, so
   it never makes a flat red. Most list pages say nothing about the condition, so "modern" is often unknown.
-- **Order:** green, yellow, red. Inside a colour by "Gesamt": half €/m² (11 €/m² or less = 100 points, 17 or more = 0),
-  half the score below. Flats without a price or size come last in their colour.
-- Outdoor space, lift, distance to Hbf, a busy street, Provision and befristet change the score, not the colour.
+- The lift is the exception: few listings mention one, so an unknown lift is named but does not prevent green. "ohne Lift"
+  counts as missing.
+- willhaben puts flats with a hidden address on one point per postcode (`postcodePoints`). These count as location unknown,
+  unless the text names an area.
+- **Order:** green, yellow, red. Inside a colour by "Gesamt": 40 % €/m² (11 €/m² or less = 100 points, 17 or more = 0),
+  40 % the score below, 20 % for a move-in close to the target. Flats without a price or size come last in their colour.
+- Outdoor space, distance to Hbf, a busy street, Provision and befristet change the score, not the colour.
+
+## Move-in
+
+The target is October 2027 (`moveIn.target`).
+
+| Marker | Meaning |
+|---|---|
+| 🎯 | close: August to December 2027 (`monthsBefore`, `monthsAfter`) |
+| ⏪ | free earlier, with the number of months before the target |
+| ⚡ | free now |
+| ⏩ | free later |
+| ❔ | unknown |
+
+- Close flats get 20 % of "Gesamt" (`moveIn.weight`). Nothing is filtered out, and the colour does not depend on it.
+- Nothing is guessed. "nach Vereinbarung", a month without a year or only "2027" stays unknown and is shown as written.
+- Only GWG lists a date for every flat. willhaben, ImmoScout24 and WAG only have what the title or the teaser text says
+  (the ImmoScout24 search has no availability field). The other lists say nothing, so most flats are ❔.
 
 ## Favourites
 
@@ -102,7 +128,7 @@ A 👍 (any skin tone, from anyone) on a flat copies it to the favourites channe
 
 - **Hard filter:**
   - postcode 4020 or 4040
-  - 45-65 m² and at least 2 rooms (listings without a room count are kept)
+  - 45-65 m² and at least 2 rooms, or 1 room from 48 m² (listings without a room count are kept)
   - Gesamtmiete up to €900
   - known Eigenmittel up to €10,000
 - **Gesamtmiete** means net rent + Betriebskosten + USt, without heating or electricity. ImmoScout24 and WAG give only the
